@@ -25,8 +25,8 @@ USER_DIR = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"
 MODEL_DIRS = [os.path.join(HERE, "models"), os.path.join(EXE_DIR, "models"), os.path.join(USER_DIR, "models")]
 SETTINGS = os.path.join(USER_DIR, "settings.json")
 DEFAULTS = dict(format="sbs", ext=".jpg", model="small", strength=3.0, popout=50, quality=95, out_dir="",
-                swap=False)
-DROP_HINT = "Drop 2D pictures or folders here\n\nor click to choose"
+                swap=False, subfolders=True)
+DROP_HINT = "Drop 2D pictures or folders here\n\nor click to add pictures"
 
 # ---- Windows drag and drop onto a Tk window ---------------------------------------------
 user32, shell32 = ctypes.windll.user32, ctypes.windll.shell32
@@ -88,22 +88,32 @@ def save_settings(s):
         pass
 
 
-def expand(paths):
-    """Dropped files and folders -> the pictures to convert (folders: their pictures, not
-    files this app wrote)."""
-    import stereo
-    tags = tuple(t.lower() for t in list(stereo.FORMAT_TAGS.values()) + ["_3D"])
-    out = []
-    for p in paths:
-        if os.path.isdir(p):
-            for n in sorted(os.listdir(p), key=str.lower):
-                f = os.path.join(p, n)
-                stem, ext = os.path.splitext(n)
-                if os.path.isfile(f) and ext.lower() in stereo.IN_EXT and not stem.lower().endswith(tags):
-                    out.append(f)
-        elif os.path.isfile(p):
-            out.append(p)
-    return out
+class DepthCache:
+    """Loaded pictures and their depth maps, most recent kept, up to `budget` bytes, so
+    converting again with other settings skips reading and depth estimation."""
+
+    def __init__(self, budget=1536 << 20):
+        from collections import OrderedDict
+        self.d, self.budget, self.size = OrderedDict(), budget, 0
+        self.lock = threading.Lock()
+
+    def get(self, key):
+        with self.lock:
+            v = self.d.get(key)
+            if v is not None:
+                self.d.move_to_end(key)
+            return v
+
+    def put(self, key, value):
+        n = sum(a.nbytes for a in value)
+        with self.lock:
+            if key in self.d:
+                self.size -= sum(a.nbytes for a in self.d.pop(key))
+            self.d[key] = value
+            self.size += n
+            while self.size > self.budget and len(self.d) > 1:
+                _, old = self.d.popitem(last=False)
+                self.size -= sum(a.nbytes for a in old)
 
 
 # ---- window ----------------------------------------------------------------------------
@@ -117,6 +127,8 @@ class App:
         self.jobs = queue.Queue()
         self.ui = queue.Queue()
         self.estimators = {}
+        self.cache = DepthCache()
+        self.preview_token = 0
         self.last_out = None
         root.title("Image2D3D - 2D to 3D pictures")
         root.minsize(460, 0)
@@ -126,21 +138,33 @@ class App:
             pass
 
         pad = dict(padx=10, pady=4)
-        # drop area; shows the 2D picture being converted (and the last one when done)
-        scale = float(root.tk.call("tk", "scaling")) / 1.333  # 1.0 at 100% display scale
-        box = tk.Frame(root, height=int(240 * scale), relief="groove", bd=2, cursor="hand2")
-        box.pack(fill="x", padx=10, pady=(10, 6))
+        # top: the drop area (previews the selected picture, then each one as it is converted)
+        # beside the batch list
+        scale = self.ui_scale = float(root.tk.call("tk", "scaling")) / 1.333  # 1.0 at 100% display scale
+        top = ttk.Frame(root)
+        top.pack(fill="both", expand=True, padx=10, pady=(10, 4))
+        box = tk.Frame(top, width=int(300 * scale), height=int(220 * scale), relief="groove", bd=2,
+                       cursor="hand2")
+        box.pack(side="left", fill="y", padx=(0, 8))
         box.pack_propagate(False)
-        self.drop = tk.Label(box, text=DROP_HINT, font=("Segoe UI", 11), compound="top", cursor="hand2")
+        self.drop = tk.Label(box, text=DROP_HINT, font=("Segoe UI", 10), compound="top", cursor="hand2",
+                             wraplength=int(260 * scale))
         self.drop.pack(fill="both", expand=True)
         # width=1: the caption takes the box's width instead of widening the window
-        self.caption = tk.Label(box, text="", font=("Segoe UI", 9), fg="#555", cursor="hand2", width=1)
+        self.caption = tk.Label(box, text="", font=("Segoe UI", 9), fg="#555", cursor="hand2", width=1,
+                                justify="center")
         self.thumb = None  # the PhotoImage on show; Tk drops images nothing refers to
-        self.thumb_box = (int(600 * scale), int(200 * scale))  # read by the worker to size thumbnails
+        self.thumb_box = (int(290 * scale), int(210 * scale))  # read by the worker to size thumbnails
         self.drop.bind("<Configure>", lambda e: setattr(
             self, "thumb_box", (max(40, e.width - 8), max(40, e.height - 8))))
         for w in (box, self.drop, self.caption):
             w.bind("<Button-1>", lambda e: self.choose())
+
+        import batch
+        self.batch_mod = batch
+        self.batch = batch.BatchList(top, self.choose, self.choose_folder, self.preview,
+                                     self._list_changed, subfolders=bool(self.s["subfolders"]), rows=7)
+        self.batch.pack(side="left", fill="both", expand=True)
 
         f = ttk.Frame(root)
         f.pack(fill="x", **pad)
@@ -172,6 +196,13 @@ class App:
         self.ext.bind("<<ComboboxSelected>>", lambda e: self._changed())
         self.model.bind("<<ComboboxSelected>>", lambda e: self._model_changed())
 
+        st = ttk.Style(root)
+        st.configure("Convert.TButton", font=("Segoe UI", 11, "bold"), padding=(10, 6))
+        self.convert_btn = ttk.Button(root, text="Convert", style="Convert.TButton", command=self.convert,
+                                      state="disabled")
+        self.convert_btn.pack(fill="x", padx=10, pady=(6, 2))
+        root.bind("<Return>", lambda e: self.convert())
+
         import status
         self.panel = status.StatusPanel(root, self.open_folder)
         self.panel.pack(fill="x", padx=10, pady=(6, 10))
@@ -184,7 +215,7 @@ class App:
         threading.Thread(target=self.worker, daemon=True).start()
         root.after(100, self.poll)
         if files:
-            root.after(200, self.add, files)
+            root.after(200, self.load, files)
 
     def _slider(self, f, r, label, var, lo, hi, fmt):
         ttk.Label(f, text=label).grid(row=r, column=0, sticky="w", pady=3)
@@ -238,6 +269,7 @@ class App:
                                "Hugging Face)?%s" % (name, size / 1e9, lic), parent=self.root):
             self.panel.download_queued()
             self.jobs.put(("download", key))
+            self._update_convert()
         else:
             self.model.set(self.depth.MODELS[prev][0])
             self._changed()
@@ -246,7 +278,7 @@ class App:
         d = self.s["out_dir"]
         if d and len(d) > 48:  # keep the window narrow: drive … last folders
             d = d[:3] + "…" + d[-44:]
-        self.out_label.config(text=d if d else "Same folder as each picture")
+        self.out_label.config(text=d if d else "Next to each picture (folders: their 3D subfolder)")
 
     def choose_out(self):
         d = filedialog.askdirectory(parent=self.root, title="Save 3D pictures to",
@@ -259,22 +291,72 @@ class App:
 
     def choose(self):
         exts = " ".join("*" + e for e in sorted(self.stereo.IN_EXT))
-        files = filedialog.askopenfilenames(parent=self.root, title="Choose 2D pictures",
+        files = filedialog.askopenfilenames(parent=self.root, title="Add 2D pictures",
                                             filetypes=[("Pictures", exts), ("All files", "*.*")])
         if files:
-            self.add(list(files))
+            self.load(list(files))
 
-    def add(self, paths):
-        files = expand(paths)
-        if not files:
+    def choose_folder(self):
+        d = filedialog.askdirectory(parent=self.root, title="Add a folder of 2D pictures")
+        if d:
+            self.load([d])
+
+    def load(self, paths):
+        """Dropped or chosen pictures and folders join the batch list; nothing converts until Convert."""
+        before = len(self.batch)
+        n = self.batch.add(paths)
+        if not n:
             if not self.panel.pending:
-                self.panel.head.config(text="No pictures in what was dropped")
+                if before:
+                    self.panel.step.config(text="Those pictures are already in the list")
+                else:
+                    self.panel.head.config(text="No pictures in what was dropped")
+            return
+        self.preview(self.batch.paths()[before])  # the first one added
+
+    def _list_changed(self):
+        if not self.panel.pending:
+            self.panel.loaded(len(self.batch))
+        self._update_convert()
+        if not len(self.batch):
+            self.preview_token += 1  # drop any preview on its way
+            self.thumb = None
+            self.drop.config(image="", text=DROP_HINT)
+            self.caption.pack_forget()
+
+    def preview(self, path):
+        """Show a picture in the drop area, read off the UI thread."""
+        self.preview_token += 1
+        tok = self.preview_token
+
+        def read():
+            try:
+                rgb = self.stereo.read_image(path)
+                self.ui.put(("preview", tok, path, self.thumbnail(rgb), (rgb.shape[1], rgb.shape[0])))
+            except Exception as e:
+                self.ui.put(("preview_failed", tok, path, str(e)))
+        threading.Thread(target=read, daemon=True).start()
+
+    def convert(self):
+        """Convert every picture in the list with the current settings (again, if pressed again)."""
+        jobs = self.batch.jobs()
+        if not jobs or self.panel.pending:
             return
         self._changed()
         opts = dict(self.s)
-        self.panel.queued(len(files))  # before the jobs, so the worker's events find the counts
-        for p in files:
-            self.jobs.put(("convert", p, opts))
+        self.panel.queued(len(jobs))  # before the jobs, so the worker's events find the counts
+        for iid, path, root in jobs:
+            self.batch.set_status(iid, "waiting", "Waiting")
+            out_dir = self.batch_mod.out_dir_for(path, root, opts["out_dir"] or None)
+            self.jobs.put(("convert", iid, path, opts, out_dir))
+        self._update_convert()
+
+    def _update_convert(self):
+        n = len(self.batch)
+        busy = bool(self.panel.pending)
+        text = "Converting…" if busy else "Convert" if n < 2 else "Convert %d pictures" % n
+        self.convert_btn.config(text=text, state="normal" if n and not busy else "disabled")
+        self.batch.lock(busy)
 
     # worker thread
     def estimator(self, key):
@@ -291,7 +373,7 @@ class App:
         """The 2D picture scaled to fit the drop area (a PIL image; Tk images are made on the UI thread)."""
         from PIL import Image
         w, h = self.thumb_box
-        h -= 24  # room for the caption
+        h -= int(44 * self.ui_scale)  # room for the two-line caption
         im = Image.fromarray(rgb)
         im.thumbnail((max(w, 1), max(h, 1)), Image.LANCZOS)
         return im
@@ -300,8 +382,11 @@ class App:
         from PIL import ImageTk
         self.thumb = ImageTk.PhotoImage(im)
         self.drop.config(image=self.thumb, text="")
-        self.caption.config(text="%s   %d × %d   -   drop more pictures or click to choose"
-                            % (os.path.basename(path), size[0], size[1]))
+        paths = self.batch.paths()
+        n = len(paths)
+        which = " (%d of %d)" % (paths.index(path) + 1, n) if n > 1 and path in paths else ""
+        self.caption.config(text="%s%s\n%d × %d   -   drop or click to add more"
+                            % (os.path.basename(path), which, size[0], size[1]))
         if not self.caption.winfo_ismapped():
             self.caption.pack(side="bottom", fill="x", before=self.drop)
 
@@ -314,32 +399,35 @@ class App:
                                         lambda a, b: self.ui.put(("download", a, b)))
                     self.ui.put(("download_done",))
                 else:
-                    _, path, o = job
+                    _, iid, path, o, out_dir = job
                     est = self.estimator(o["model"])
                     t = time.time()
-                    self.ui.put(("start", path, o["model"]))
+                    self.ui.put(("start", iid, path, o["model"]))
+                    if out_dir:
+                        os.makedirs(out_dir, exist_ok=True)
                     out = self.stereo.convert(path, est, o["format"], o["ext"],
                                               strength=o["strength"], focus=1.0 - o["popout"] / 100.0,
-                                              quality=o["quality"], out_dir=o["out_dir"] or None,
-                                              swap=o["swap"],
+                                              quality=o["quality"], out_dir=out_dir,
+                                              swap=o["swap"], cache=self.cache,
                                               stage=lambda s, mp: self.ui.put(("stage", s, mp, time.time())),
                                               picture=lambda rgb, p=path: self.ui.put(
                                                   ("picture", p, self.thumbnail(rgb), (rgb.shape[1], rgb.shape[0]))))
-                    self.ui.put(("saved", out, time.time() - t))
+                    self.ui.put(("saved", iid, out, time.time() - t))
             except Exception as e:  # keep going with the next picture
                 traceback.print_exc()
                 if job[0] == "download":
                     self.ui.put(("download_failed", str(e)))
                 else:
-                    name = os.path.basename(job[1])
-                    msg = str(e).replace(job[1], name).replace(os.path.normpath(job[1]), name)
-                    self.ui.put(("error", "%s: %s" % (name, msg)))
+                    path = job[2]
+                    name = os.path.basename(path)
+                    msg = str(e).replace(path, name).replace(os.path.normpath(path), name)
+                    self.ui.put(("error", job[1], name, msg))
             self.ui.put(("finished",))
 
     def poll(self):
         try:
             while True:
-                self.add(self.dropped.get_nowait())
+                self.load(self.dropped.get_nowait())
         except queue.Empty:
             pass
         try:
@@ -349,16 +437,26 @@ class App:
                 if m[0] == "loading":
                     p.loading(m[1])
                 elif m[0] == "start":
-                    p.start(m[1], m[2])
+                    self.batch.set_status(m[1], "busy", "Converting…")
+                    p.start(m[2], m[3])
                 elif m[0] == "picture":
                     self.show_picture(m[1], m[2], m[3])
+                elif m[0] == "preview":
+                    if m[1] == self.preview_token:
+                        self.show_picture(m[2], m[3], m[4])
+                elif m[0] == "preview_failed":
+                    if m[1] == self.preview_token:
+                        self.thumb = None
+                        self.drop.config(image="", text="Can't show %s\n%s" % (os.path.basename(m[2]), m[3][:100]))
                 elif m[0] == "stage":
                     p.stage(m[1], m[2], m[3])
                 elif m[0] == "saved":
-                    self.last_out = m[1]
-                    p.saved(m[1], m[2])
-                elif m[0] == "error":  # shown in the panel; a batch goes on without dialogs
-                    p.error(m[1])
+                    self.last_out = m[2]
+                    self.batch.set_status(m[1], "done", "Done", self._short_out(m[1], m[2]))
+                    p.saved(m[2], m[3])
+                elif m[0] == "error":  # shown in the list and panel; a batch goes on without dialogs
+                    self.batch.set_status(m[1], "failed", "Failed", m[3])
+                    p.error("%s: %s" % (m[2], m[3]))
                 elif m[0] == "download":
                     p.download(m[1], m[2])
                 elif m[0] == "download_done":
@@ -368,10 +466,27 @@ class App:
                     messagebox.showerror(APP, "The model download failed:\n" + m[1], parent=self.root)
                 elif m[0] == "finished":
                     p.finished()
+                    if not p.pending:
+                        self._update_convert()
         except queue.Empty:
             pass
         self.panel.tick()
         self.root.after(100, self.poll)
+
+    def _short_out(self, iid, out):
+        """The output as the list shows it: from a folder, its path inside that folder
+        ('3D\\Day 2\\name_SBS.jpg'); else its name, or its full path when saved elsewhere."""
+        path, root = self.batch.items.get(iid, (None, None))
+        if root:
+            rel = os.path.relpath(out, root)
+            if not rel.startswith(".."):
+                return rel
+        if path and os.path.dirname(os.path.abspath(out)) == os.path.dirname(os.path.abspath(path)):
+            return os.path.basename(out)
+        od = self.s["out_dir"]
+        if od and not os.path.relpath(out, od).startswith(".."):
+            return os.path.relpath(out, od)  # inside the chosen output folder
+        return out
 
     def open_folder(self):
         if self.last_out and os.path.exists(self.last_out):
@@ -379,6 +494,7 @@ class App:
 
     def close(self):
         self._changed()
+        self.s["subfolders"] = bool(self.batch.subfolders.get())
         save_settings(self.s)
         if self.panel.pending and not messagebox.askyesno(APP, "Pictures are still being converted. Quit anyway?",
                                                     parent=self.root):

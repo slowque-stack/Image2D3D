@@ -76,6 +76,7 @@ def download(key, dest_dir, progress=None):
 
 class DepthEstimator:
     def __init__(self, path):
+        self.path = path
         so = ort.SessionOptions()
         so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
         self.session = ort.InferenceSession(path, so, providers=["CPUExecutionProvider"])

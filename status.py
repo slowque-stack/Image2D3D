@@ -96,7 +96,7 @@ class StatusPanel(ttk.LabelFrame):
         self.light = tk.Canvas(self, width=px, height=px, highlightthickness=0, bd=0)
         self.dot = self.light.create_oval(1, 1, px - 1, px - 1, fill=LIGHT["idle"], outline="")
         self.light.grid(row=0, column=0, sticky="w", padx=(0, px // 2))
-        self.head = ttk.Label(self, text="Ready - drop pictures to start", font=("Segoe UI", 10, "bold"))
+        self.head = ttk.Label(self, text="Ready - drop or choose pictures to load", font=("Segoe UI", 10, "bold"))
         self.head.grid(row=0, column=1, sticky="w")
         self.pct = ttk.Label(self, text="", font=("Segoe UI", 16, "bold"), width=5, anchor="e")
         self.pct.grid(row=0, column=2, rowspan=2, sticky="e")
@@ -129,6 +129,24 @@ class StatusPanel(ttk.LabelFrame):
             self.mode = "busy"
             self.head.config(text="Starting…")
 
+    def loaded(self, n):
+        """Pictures loaded, waiting for Convert."""
+        if self.pending:
+            return  # a conversion is running; its status stays
+        self.mode = "idle"
+        self.total = self.done = self.failed = 0
+        self.cur = None
+        if n:
+            self.head.config(text="%d picture%s in the list" % (n, "" if n == 1 else "s"))
+            self.step.config(text="Choose the settings, then press Convert (or Enter)")
+        else:
+            self.head.config(text="Ready - drop or choose pictures to load")
+            self.step.config(text="")
+        self.detail.config(text="")
+        self.pct.config(text="")
+        self.bar_pic.config(value=0)
+        self.bar_all.config(value=0)
+
     def download_queued(self):
         self.queued(1)
 
@@ -148,8 +166,13 @@ class StatusPanel(ttk.LabelFrame):
         if c["stage"]:
             c["spent"][c["stage"]] = t - c["t0"]
             self.timing.learn(c["model"], c["stage"], t - c["t0"], c["mp"] or mp)
+        else:  # stages skipped because the picture and its depth were cached
+            for s in ORDER[:ORDER.index(name)]:
+                c["spent"][s] = 0.0
+            if name != "read":
+                c["cached"] = True
         c.update(stage=name, t0=t, mp=mp or c["mp"])
-        self.step.config(text=STAGE_TEXT[name] + "…")
+        self.step.config(text=STAGE_TEXT[name] + "…" + ("  (depth reused)" if c.get("cached") else ""))
 
     def saved(self, out, seconds):
         c = self.cur
@@ -197,13 +220,14 @@ class StatusPanel(ttk.LabelFrame):
         c = self.cur
         if not c or not c["stage"]:
             return 0.0, None
-        exp = {s: c["spent"].get(s) or self.timing.expected(c["model"], s, c["mp"]) for s in ORDER}
+        exp = {s: c["spent"][s] if s in c["spent"] else self.timing.expected(c["model"], s, c["mp"])
+               for s in ORDER}
         i = ORDER.index(c["stage"])
         before = sum(exp[s] for s in ORDER[:i])
         el = time.time() - c["t0"]
         now = min(el, 0.95 * exp[c["stage"]])
-        total = sum(exp.values())
-        left = max(0.0, total - before - el) if el < exp[c["stage"]] else sum(exp[s] for s in ORDER[i + 1:]) + 0.2
+        total = max(sum(exp.values()), 1e-3)
+        left =max(0.0, total - before - el) if el < exp[c["stage"]] else sum(exp[s] for s in ORDER[i + 1:]) + 0.2
         return (before + now) / total, (left, total)
 
     def tick(self):

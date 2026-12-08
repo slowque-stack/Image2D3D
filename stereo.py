@@ -130,7 +130,12 @@ def compose(fmt, img, dep, left, right):
 # ---- files -----------------------------------------------------------------------------
 def read_image(path):
     """Any picture -> RGB uint8, EXIF rotation applied (first frame of animations)."""
-    with Image.open(path) as im:
+    from PIL import UnidentifiedImageError
+    try:
+        im = Image.open(path)
+    except UnidentifiedImageError:
+        raise RuntimeError("not a picture this app can read (damaged, or another kind of file)") from None
+    with im:
         im = ImageOps.exif_transpose(im)
         if im.mode in ("RGBA", "LA", "P") and ("transparency" in im.info or im.mode != "P"):
             im = im.convert("RGBA")
@@ -168,19 +173,30 @@ STAGES = ("read", "depth", "views", "save")
 
 
 def convert(path, estimator, fmt, ext, strength=3.0, focus=0.5, quality=95, out_dir=None, swap=False,
-            stage=None, picture=None):
+            stage=None, picture=None, cache=None):
     """One 2D picture -> its 3D file. Returns the output path.
     swap: exchange the two eye views (left <-> right, top <-> bottom, anaglyph colours, MPO order).
-    stage(name, megapixels) is called as each of STAGES starts (megapixels None before reading);
-    picture(rgb) gets the 2D picture once it is read."""
+    stage(name, megapixels) is called as each of STAGES it runs starts (megapixels None before
+    reading); picture(rgb) gets the 2D picture. cache (get(key) / put(key, value)) keeps the
+    picture and its depth map, so converting it again with other settings skips read and depth."""
     stage = stage or (lambda name, mp: None)
-    stage("read", None)
-    img = read_image(path)
-    if picture:
-        picture(img)
+    st = os.stat(path)
+    key = (os.path.abspath(path), st.st_mtime_ns, st.st_size, estimator.path)
+    hit = cache.get(key) if cache is not None else None
+    if hit:
+        img, dep = hit
+        if picture:
+            picture(img)
+    else:
+        stage("read", None)
+        img = read_image(path)
+        if picture:
+            picture(img)
+        stage("depth", img.shape[0] * img.shape[1] / 1e6)
+        dep = estimator.depth(img)
+        if cache is not None:
+            cache.put(key, (img, dep))
     mp = img.shape[0] * img.shape[1] / 1e6
-    stage("depth", mp)
-    dep = estimator.depth(img)
     stage("views", mp)
     left, right = synthesize(img, dep, strength, focus)
     if swap:

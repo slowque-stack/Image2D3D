@@ -2,9 +2,33 @@
 
 Turn ordinary 2D pictures into 3D pictures on Windows, using the CPU only: no graphics card needed.
 
-Drop pictures (or whole folders) on the window, or on `Image2D3D.exe` itself, and the 3D
-versions are saved next to them, or in a folder you choose. The drop area shows the 2D picture
-being converted (and the last one when done), with its name and size.
+1. **Add pictures to the batch list:** drop pictures or whole folders on the window or on
+   `Image2D3D.exe`, click the preview area, or use **Add pictures…** / **Add folder…**. With
+   **Include subfolders** on, a folder brings in the pictures of all its subfolders too. Pictures
+   already in the list are skipped. **Remove** (or Delete) takes out the selected rows; **Clear**
+   empties the list. Click a row to preview it.
+2. **Choose the settings.**
+3. **Convert:** press the Convert button (or Enter) to convert every picture in the list. Each
+   row shows Waiting, Converting…, Done (with the file it saved) or Failed (with the reason). A
+   picture that fails doesn't stop the rest.
+
+### Where the 3D pictures go
+
+| Added as | No output folder chosen | Output folder chosen |
+|---|---|---|
+| A folder (e.g. `D:\Photos`) | `D:\Photos\3D\`, with its subfolders mirrored: `D:\Photos\Day 2\beach.jpg` → `D:\Photos\3D\Day 2\beach_SBS.jpg` | That folder, with the subfolders mirrored |
+| Single pictures | Next to each picture | That folder |
+
+When a folder is scanned, its `3D` folders and files that already carry an output tag are skipped,
+so earlier results are never converted again.
+
+### Converting again
+
+To try other settings, change them and press Convert again. Each run writes new files
+(`beach_SBS.jpg`, then `beach_SBS (2).jpg`, …), so earlier results are kept. Converting again is
+fast: depth maps are kept in memory (up to 1.5 GB of pictures), so only the 3D views are
+rebuilt. With the Large model that's about 0.5 s per picture instead of 6 s. Changing the depth
+model makes new depth maps.
 
 ## How it works
 
@@ -24,11 +48,10 @@ being converted (and the last one when done), with its name and size.
 | Depth model | **Small**: about 1.5 s per picture, bundled. **Large**: finer detail (plants, thin objects), about 6 s per picture, downloaded (1.3 GB) the first time you choose it |
 | 3D strength | Total left/right shift, in % of the picture width (default 3) |
 | Pop-out | How much of the scene comes out of the screen: 0% keeps everything behind the screen, 100% brings everything in front |
-| Save to | Next to each picture (default), or one folder |
+| Save to | Next to each picture, and a `3D` subfolder for folders (default), or one folder you choose (see above) |
 
 Output files are named after the source with a tag, e.g. `beach_SBS.jpg`, `beach_anaglyph.png`,
-`beach_3D.mpo`. Existing files are never overwritten: a number is added instead. When you drop
-a folder, its pictures are converted, except files that already carry one of these tags.
+`beach_3D.mpo`. Existing files are never overwritten: a number is added instead.
 
 Settings are kept in `%LOCALAPPDATA%\Image2D3D\settings.json`.
 
