@@ -1,0 +1,177 @@
+"""
+2D picture + depth map -> two eye views -> one of the 3D layouts, and reading/writing files.
+
+The view synthesis is occlusion-aware: for every output pixel the nearest surface that lands
+there wins, and the gaps that open up behind foreground edges are filled from the background
+side, so edges do not smear.
+"""
+
+import os
+
+import cv2
+import numpy as np
+from PIL import Image, ImageOps
+
+# key, menu name, file name tag
+FORMATS = [
+    ("sbs", "Side-by-side (full width)", "_SBS"),
+    ("hsbs", "Side-by-side (half width)", "_HSBS"),
+    ("sbs_rl", "Side-by-side crossed (R | L)", "_crossed"),
+    ("tb", "Top-bottom (full height)", "_TB"),
+    ("htb", "Top-bottom (half height)", "_HTB"),
+    ("anaglyph", "Anaglyph red-cyan", "_anaglyph"),
+    ("rgbd", "Image | depth map", "_RGBD"),
+]
+FORMAT_NAMES = {k: n for k, n, _ in FORMATS}
+FORMAT_TAGS = {k: t for k, _, t in FORMATS}
+FILE_TYPES = [(".jpg", "JPG"), (".png", "PNG"), (".bmp", "BMP"), (".mpo", "MPO (stereo photo)")]
+IN_EXT = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff", ".gif", ".jfif"}
+
+
+# ---- view synthesis --------------------------------------------------------------------
+def _shifted(d, off):
+    """Depth rows sampled `off` grid pixels to the right of each pixel (linear, edge-clamped)."""
+    gw = d.shape[1]
+    i = int(np.floor(off))
+    f = np.float32(off - i)
+    j = np.arange(gw) + i
+    a = d[:, np.clip(j, 0, gw - 1)]
+    return a if f == 0 else a * (1 - f) + d[:, np.clip(j + 1, 0, gw - 1)] * f
+
+
+def _source_offsets(d, k, focus, img_w):
+    """For each output pixel of each eye, how far (uv) to the source pixel that lands there.
+    The search samples depth at the same offsets for every pixel, so each shifted depth row is
+    computed once and shared by both eyes."""
+    gh, gw = d.shape
+    reach = float(k) * max(focus, 1.0 - focus) + 1e-6
+    n = int(min(128, max(8, np.ceil(2.0 * reach * gw))))  # about one grid pixel per step
+    stp = 2.0 * reach / n
+    edge = 3.0 / img_w
+    big_step = np.float32(2.0 * stp / k) if k > 0 else np.float32(np.inf)  # |pd - cd| above this: an edge
+    eyes = []
+    pd0 = _shifted(d, -reach * gw)
+    for sgn in (1.0, -1.0):
+        ks = np.float32(sgn * k)
+        eyes.append(dict(ks=ks, pe=np.float32(-reach) + ks * (pd0 - focus),
+                         best=np.full((gh, gw), -1.0, np.float32), off=np.zeros((gh, gw), np.float32)))
+    pd = pd0
+    for i in range(1, n + 1):
+        o = -reach + stp * i
+        cd = _shifted(d, o * gw)
+        rank = np.minimum(pd, cd)
+        is_edge = np.abs(pd - cd) > big_step
+        x_edge = np.where(pd < cd, np.float32(o - stp - edge), np.float32(o + edge))
+        for e in eyes:
+            ce = np.float32(o) + e["ks"] * (cd - focus)
+            pe = e["pe"]
+            upd = (pe * ce <= 0.0) & (rank > e["best"])
+            if upd.any():
+                np.copyto(e["best"], rank, where=upd)
+                den = pe - ce
+                den[den == 0.0] = 1.0
+                x = np.float32(o - stp) + np.float32(stp) * (pe / den)
+                np.copyto(e["off"], np.where(is_edge, x_edge, x), where=upd)
+            e["pe"] = ce
+        pd = cd
+    return [e["off"] for e in eyes]
+
+
+def synthesize(img, dep, strength, focus, grid_w=1280):
+    """Image + uint16 depth (white = near) -> (left, right), same size as the image.
+    strength: total parallax in % of the width; focus: depth (0..1) that stays on the screen."""
+    h, w = img.shape[:2]
+    k = np.float32(0.5 * strength / 100.0)
+    gw = min(w, grid_w)
+    gh = max(1, int(round(h * gw / w)))
+    d = cv2.resize(dep.astype(np.float32) / 65535.0, (gw, gh), interpolation=cv2.INTER_AREA)
+    map_y = np.ascontiguousarray(np.broadcast_to(np.arange(h, dtype=np.float32)[:, None], (h, w)))
+    x = np.broadcast_to(np.arange(w, dtype=np.float32)[None], (h, w))
+    out = []
+    for off in _source_offsets(d, k, float(focus), w):
+        map_x = x + cv2.resize(off * w, (w, h), interpolation=cv2.INTER_LINEAR)
+        out.append(cv2.remap(img, map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE))
+    return out[0], out[1]
+
+
+# ---- layouts ---------------------------------------------------------------------------
+# Dubois least-squares red-cyan anaglyph matrices
+_ANA_L = np.float32([[0.456, 0.500, 0.176], [-0.040, -0.038, -0.016], [-0.015, -0.021, -0.005]])
+_ANA_R = np.float32([[-0.043, -0.088, -0.002], [0.378, 0.734, -0.018], [-0.072, -0.113, 1.226]])
+
+
+def _half(img, axis):
+    h, w = img.shape[:2]
+    size = (max(1, w // 2), h) if axis == 1 else (w, max(1, h // 2))
+    return cv2.resize(img, size, interpolation=cv2.INTER_AREA)
+
+
+def compose(fmt, img, dep, left, right):
+    """The single picture for layout `fmt` (RGB uint8)."""
+    if fmt == "sbs":
+        return np.hstack([left, right])
+    if fmt == "hsbs":
+        return np.hstack([_half(left, 1), _half(right, 1)])
+    if fmt == "sbs_rl":
+        return np.hstack([right, left])
+    if fmt == "tb":
+        return np.vstack([left, right])
+    if fmt == "htb":
+        return np.vstack([_half(left, 0), _half(right, 0)])
+    if fmt == "anaglyph":
+        a = cv2.transform(left.astype(np.float32), _ANA_L) + cv2.transform(right.astype(np.float32), _ANA_R)
+        return np.clip(a, 0, 255).astype(np.uint8)
+    if fmt == "rgbd":
+        g = (dep >> 8).astype(np.uint8)
+        return np.hstack([img, np.dstack([g, g, g])])
+    raise ValueError("unknown format: %s" % fmt)
+
+
+# ---- files -----------------------------------------------------------------------------
+def read_image(path):
+    """Any picture -> RGB uint8, EXIF rotation applied (first frame of animations)."""
+    with Image.open(path) as im:
+        im = ImageOps.exif_transpose(im)
+        if im.mode in ("RGBA", "LA", "P") and ("transparency" in im.info or im.mode != "P"):
+            im = im.convert("RGBA")
+            bg = Image.new("RGBA", im.size, (255, 255, 255, 255))
+            im = Image.alpha_composite(bg, im)
+        return np.asarray(im.convert("RGB")).copy()
+
+
+def save(path, arr, quality=95):
+    ext = os.path.splitext(path)[1].lower()
+    params = [cv2.IMWRITE_JPEG_QUALITY, int(quality)] if ext in (".jpg", ".jpeg") else []
+    ok, buf = cv2.imencode(ext, cv2.cvtColor(arr, cv2.COLOR_RGB2BGR), params)
+    if not ok:
+        raise RuntimeError("could not encode %s" % os.path.basename(path))
+    buf.tofile(path)  # works with non-ASCII paths
+
+
+def save_mpo(path, left, right, quality=95):
+    Image.fromarray(left).save(path, format="MPO", save_all=True, append_images=[Image.fromarray(right)],
+                               quality=int(quality))
+
+
+def output_path(src, fmt, ext, out_dir=None):
+    """Next to the source (or in out_dir), tagged with the format; never overwrites."""
+    stem = os.path.splitext(os.path.basename(src))[0]
+    tag = "_3D" if ext == ".mpo" else FORMAT_TAGS[fmt]
+    base = os.path.join(out_dir or os.path.dirname(os.path.abspath(src)), stem + tag)
+    p, n = base + ext, 2
+    while os.path.exists(p):
+        p, n = "%s (%d)%s" % (base, n, ext), n + 1
+    return p
+
+
+def convert(path, estimator, fmt, ext, strength=3.0, focus=0.5, quality=95, out_dir=None):
+    """One 2D picture -> its 3D file. Returns the output path."""
+    img = read_image(path)
+    dep = estimator.depth(img)
+    left, right = synthesize(img, dep, strength, focus)
+    out = output_path(path, fmt, ext, out_dir)
+    if ext == ".mpo":
+        save_mpo(out, left, right, quality)
+    else:
+        save(out, compose(fmt, img, dep, left, right), quality)
+    return out

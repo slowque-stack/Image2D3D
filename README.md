@@ -1,0 +1,57 @@
+# Image2D3D
+
+Turn ordinary 2D pictures into 3D pictures on Windows, using the CPU only: no graphics card needed.
+
+Drop pictures (or whole folders) on the window, or on `Image2D3D.exe` itself, and the 3D
+versions are saved next to them, or in a folder you choose.
+
+## How it works
+
+1. An AI model, **Depth Anything V2**, estimates how far away each pixel is.
+2. Two eye views are synthesized from the picture and its depth. Each output pixel takes the
+   nearest surface that lands there, and the gaps that open behind foreground edges are filled
+   from the background side, so edges don't smear.
+3. The two views are saved in the 3D layout you pick.
+
+## Settings
+
+| Setting | Choices |
+|---|---|
+| 3D format | Side-by-side (full or half width), side-by-side crossed (R \| L), top-bottom (full or half height), anaglyph red-cyan, image \| depth map |
+| Save as | JPG, PNG, BMP, or MPO stereo photo (an MPO holds the left and right pictures themselves, so the 3D format doesn't apply) |
+| Depth model | **Small**: about 1.5 s per picture, bundled. **Large**: finer detail (plants, thin objects), about 6 s per picture, downloaded (1.3 GB) the first time you choose it |
+| 3D strength | Total left/right shift, in % of the picture width (default 3) |
+| Pop-out | How much of the scene comes out of the screen: 0% keeps everything behind the screen, 100% brings everything in front |
+| Save to | Next to each picture (default), or one folder |
+
+Output files are named after the source with a tag, e.g. `beach_SBS.jpg`, `beach_anaglyph.png`,
+`beach_3D.mpo`. Existing files are never overwritten: a number is added instead. When you drop
+a folder, its pictures are converted, except files that already carry one of these tags.
+
+Settings are kept in `%LOCALAPPDATA%\Image2D3D\settings.json`.
+
+## Requirements
+
+Windows 10 or 11, 64-bit. The app peaks at about 0.5 GB of RAM with Small and about 2 GB with
+Large (measured on a 2048×1365 picture), so 4 GB machines are fine.
+
+## Building
+
+```powershell
+.\build.ps1
+```
+
+The script creates `.venv` (Python 3.12), downloads the Small model into `models\` if it's missing, and
+builds the portable folder `dist\Image2D3D\`. To share the app, zip that folder.
+
+Running from source:
+
+```powershell
+.venv\Scripts\python app.py
+```
+
+## Licenses
+
+Image2D3D is MIT-licensed. Depth Anything V2 Small is Apache-2.0. **Depth Anything V2 Large is
+CC-BY-NC-4.0: non-commercial use only.** It is not bundled; the app downloads it only when you
+choose it. See [THIRD_PARTY.md](THIRD_PARTY.md).
