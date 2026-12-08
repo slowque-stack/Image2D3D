@@ -115,7 +115,6 @@ class App:
         self.jobs = queue.Queue()
         self.ui = queue.Queue()
         self.estimators = {}
-        self.pending = self.total = self.count = 0  # jobs left; this run's jobs and finished ones
         self.last_out = None
         root.title("Image2D3D - 2D to 3D pictures")
         root.minsize(460, 0)
@@ -157,21 +156,15 @@ class App:
         self.ext.bind("<<ComboboxSelected>>", lambda e: self._changed())
         self.model.bind("<<ComboboxSelected>>", lambda e: self._model_changed())
 
-        b = ttk.Frame(root)
-        b.pack(fill="x", padx=10, pady=(6, 10))
-        self.bar = ttk.Progressbar(b, mode="determinate")
-        self.bar.pack(fill="x")
-        row = ttk.Frame(b)
-        row.pack(fill="x", pady=(4, 0))
-        self.status = ttk.Label(row, text="Ready.", anchor="w")
-        self.status.pack(side="left", fill="x", expand=True)
-        self.open_btn = ttk.Button(row, text="Open folder", command=self.open_folder, state="disabled")
-        self.open_btn.pack(side="right")
+        import status
+        self.panel = status.StatusPanel(root, self.open_folder)
+        self.panel.pack(fill="x", padx=10, pady=(6, 10))
 
         self._changed()
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.dropped = queue.Queue()
         root.after(50, lambda: accept_drops(root, self.dropped))
+        root.after(60, lambda: self.panel.attach_taskbar(int(root.wm_frame(), 16)))
         threading.Thread(target=self.worker, daemon=True).start()
         root.after(100, self.poll)
         if files:
@@ -211,15 +204,16 @@ class App:
                if key == "large" else "")
         if messagebox.askyesno(APP, "The %s model is not on this PC yet.\nDownload it now (%.1f GB from "
                                "Hugging Face)?%s" % (name, size / 1e9, lic), parent=self.root):
+            self.panel.download_queued()
             self.jobs.put(("download", key))
-            self.pending += 1
-            self.total += 1
         else:
             self.model.set(self.depth.MODELS[prev][0])
             self._changed()
 
     def _show_out(self):
         d = self.s["out_dir"]
+        if d and len(d) > 48:  # keep the window narrow: drive … last folders
+            d = d[:3] + "…" + d[-44:]
         self.out_label.config(text=d if d else "Same folder as each picture")
 
     def choose_out(self):
@@ -241,16 +235,14 @@ class App:
     def add(self, paths):
         files = expand(paths)
         if not files:
-            self.status.config(text="No pictures in what was dropped.")
+            if not self.panel.pending:
+                self.panel.head.config(text="No pictures in what was dropped")
             return
         self._changed()
         opts = dict(self.s)
+        self.panel.queued(len(files))  # before the jobs, so the worker's events find the counts
         for p in files:
             self.jobs.put(("convert", p, opts))
-        self.pending += len(files)
-        self.total += len(files)
-        self.bar.config(maximum=self.total, value=self.count)
-        self.status.config(text="Queued %d picture(s)…" % len(files))
 
     # worker thread
     def estimator(self, key):
@@ -258,34 +250,37 @@ class App:
             path = self.depth.model_path(key, MODEL_DIRS)
             if not path:
                 raise RuntimeError("The %s depth model is missing." % self.depth.MODELS[key][0])
-            self.ui.put(("status", "Loading the %s depth model…" % self.depth.MODELS[key][0].split(" (")[0]))
+            self.ui.put(("loading", self.depth.MODELS[key][0].split(" (")[0]))
             self.estimators.clear()  # one model in memory at a time
             self.estimators[key] = self.depth.DepthEstimator(path)
         return self.estimators[key]
 
     def worker(self):
-        done = 0
         while True:
             job = self.jobs.get()
             try:
                 if job[0] == "download":
-                    def prog(a, b):
-                        self.ui.put(("progress", a, b, "Downloading model… %d / %d MB" % (a >> 20, b >> 20)))
-                    self.depth.download(job[1], os.path.join(USER_DIR, "models"), prog)
-                    self.ui.put(("status", "Model downloaded."))
+                    self.depth.download(job[1], os.path.join(USER_DIR, "models"),
+                                        lambda a, b: self.ui.put(("download", a, b)))
+                    self.ui.put(("download_done",))
                 else:
                     _, path, o = job
-                    self.ui.put(("status", "Converting %s…" % os.path.basename(path)))
+                    est = self.estimator(o["model"])
                     t = time.time()
-                    out = self.stereo.convert(path, self.estimator(o["model"]), o["format"], o["ext"],
+                    self.ui.put(("start", path, o["model"]))
+                    out = self.stereo.convert(path, est, o["format"], o["ext"],
                                               strength=o["strength"], focus=1.0 - o["popout"] / 100.0,
-                                              quality=o["quality"], out_dir=o["out_dir"] or None)
-                    done += 1
+                                              quality=o["quality"], out_dir=o["out_dir"] or None,
+                                              stage=lambda s, mp: self.ui.put(("stage", s, mp, time.time())))
                     self.ui.put(("saved", out, time.time() - t))
             except Exception as e:  # keep going with the next picture
                 traceback.print_exc()
-                name = os.path.basename(job[1]) if job[0] == "convert" else "model download"
-                self.ui.put(("error", "%s: %s" % (name, e)))
+                if job[0] == "download":
+                    self.ui.put(("download_failed", str(e)))
+                else:
+                    name = os.path.basename(job[1])
+                    msg = str(e).replace(job[1], name).replace(os.path.normpath(job[1]), name)
+                    self.ui.put(("error", "%s: %s" % (name, msg)))
             self.ui.put(("finished",))
 
     def poll(self):
@@ -297,28 +292,30 @@ class App:
         try:
             while True:
                 m = self.ui.get_nowait()
-                if m[0] == "status":
-                    self.status.config(text=m[1])
-                elif m[0] == "progress":
-                    self.bar.config(maximum=m[2], value=m[1])
-                    self.status.config(text=m[3])
+                p = self.panel
+                if m[0] == "loading":
+                    p.loading(m[1])
+                elif m[0] == "start":
+                    p.start(m[1], m[2])
+                elif m[0] == "stage":
+                    p.stage(m[1], m[2], m[3])
                 elif m[0] == "saved":
                     self.last_out = m[1]
-                    self.open_btn.config(state="normal")
-                    self.status.config(text="Saved %s (%.1f s)" % (os.path.basename(m[1]), m[2]))
-                elif m[0] == "error":
-                    self.status.config(text="Failed - " + m[1])
-                    messagebox.showerror(APP, m[1], parent=self.root)
+                    p.saved(m[1], m[2])
+                elif m[0] == "error":  # shown in the panel; a batch goes on without dialogs
+                    p.error(m[1])
+                elif m[0] == "download":
+                    p.download(m[1], m[2])
+                elif m[0] == "download_done":
+                    p.download_done()
+                elif m[0] == "download_failed":
+                    p.error("Model download failed: " + m[1])
+                    messagebox.showerror(APP, "The model download failed:\n" + m[1], parent=self.root)
                 elif m[0] == "finished":
-                    self.pending = max(0, self.pending - 1)
-                    self.count += 1
-                    self.bar.config(maximum=max(self.total, 1), value=self.count)
-                    if not self.pending:
-                        self.total = self.count = 0
-                        if not str(self.status.cget("text")).startswith("Failed"):
-                            self.status.config(text=self.status.cget("text") + "  -  all done.")
+                    p.finished()
         except queue.Empty:
             pass
+        self.panel.tick()
         self.root.after(100, self.poll)
 
     def open_folder(self):
@@ -328,7 +325,7 @@ class App:
     def close(self):
         self._changed()
         save_settings(self.s)
-        if self.pending and not messagebox.askyesno(APP, "Pictures are still being converted. Quit anyway?",
+        if self.panel.pending and not messagebox.askyesno(APP, "Pictures are still being converted. Quit anyway?",
                                                     parent=self.root):
             return
         self.root.destroy()

@@ -30,6 +30,25 @@ a folder, its pictures are converted, except files that already carry one of the
 
 Settings are kept in `%LOCALAPPDATA%\Image2D3D\settings.json`.
 
+## Status
+
+The Status panel shows what the app is doing while it converts:
+
+- **Status light:** grey when idle, blinking blue while working, green when everything
+  succeeded, red if any picture failed.
+- **What's happening:** which picture (e.g. "Converting 2 of 5: beach.jpg") and its current
+  step: reading, estimating depth, building the left and right views, or saving.
+- **Two gauges:** one for this picture, one for all pictures, plus the overall percentage and
+  the time left.
+- **Summary:** when a batch ends, how many pictures were converted and how long it took. If any
+  failed, the panel shows the count and the last error. Other pictures keep converting; no
+  error dialogs interrupt a batch.
+- **Taskbar:** the same progress shows on the app's taskbar button, so you can follow it with
+  the window minimized.
+
+Depth estimation is a single step with no progress of its own, so the gauges move on time
+estimates. These start from typical CPU timings and adjust to your PC after each picture.
+
 ## Requirements
 
 Windows 10 or 11, 64-bit. The app peaks at about 0.5 GB of RAM with Small and about 2 GB with

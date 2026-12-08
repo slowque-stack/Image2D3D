@@ -164,11 +164,21 @@ def output_path(src, fmt, ext, out_dir=None):
     return p
 
 
-def convert(path, estimator, fmt, ext, strength=3.0, focus=0.5, quality=95, out_dir=None):
-    """One 2D picture -> its 3D file. Returns the output path."""
+STAGES = ("read", "depth", "views", "save")
+
+
+def convert(path, estimator, fmt, ext, strength=3.0, focus=0.5, quality=95, out_dir=None, stage=None):
+    """One 2D picture -> its 3D file. Returns the output path.
+    stage(name, megapixels) is called as each of STAGES starts (megapixels None before reading)."""
+    stage = stage or (lambda name, mp: None)
+    stage("read", None)
     img = read_image(path)
+    mp = img.shape[0] * img.shape[1] / 1e6
+    stage("depth", mp)
     dep = estimator.depth(img)
+    stage("views", mp)
     left, right = synthesize(img, dep, strength, focus)
+    stage("save", mp)
     out = output_path(path, fmt, ext, out_dir)
     if ext == ".mpo":
         save_mpo(out, left, right, quality)
