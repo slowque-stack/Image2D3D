@@ -7,7 +7,7 @@ a = Analysis(
     binaries=collect_dynamic_libs("onnxruntime"),
     datas=[("app.ico", "."), ("models/depth_anything_v2_small.onnx", "models"),
            ("LICENSE", "."), ("THIRD_PARTY.md", ".")],
-    hiddenimports=["depth", "stereo", "status", "PIL.MpoImagePlugin"],
+    hiddenimports=["depth", "stereo", "status", "PIL.ImageTk", "PIL.MpoImagePlugin"],
     excludes=["matplotlib", "PyQt5", "PySide6", "IPython", "pytest", "scipy", "pandas"],
 )
 a.binaries = [b for b in a.binaries if "opencv_videoio_ffmpeg" not in b[0]]  # video only, 40 MB

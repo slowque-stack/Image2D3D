@@ -167,17 +167,24 @@ def output_path(src, fmt, ext, out_dir=None):
 STAGES = ("read", "depth", "views", "save")
 
 
-def convert(path, estimator, fmt, ext, strength=3.0, focus=0.5, quality=95, out_dir=None, stage=None):
+def convert(path, estimator, fmt, ext, strength=3.0, focus=0.5, quality=95, out_dir=None, swap=False,
+            stage=None, picture=None):
     """One 2D picture -> its 3D file. Returns the output path.
-    stage(name, megapixels) is called as each of STAGES starts (megapixels None before reading)."""
+    swap: exchange the two eye views (left <-> right, top <-> bottom, anaglyph colours, MPO order).
+    stage(name, megapixels) is called as each of STAGES starts (megapixels None before reading);
+    picture(rgb) gets the 2D picture once it is read."""
     stage = stage or (lambda name, mp: None)
     stage("read", None)
     img = read_image(path)
+    if picture:
+        picture(img)
     mp = img.shape[0] * img.shape[1] / 1e6
     stage("depth", mp)
     dep = estimator.depth(img)
     stage("views", mp)
     left, right = synthesize(img, dep, strength, focus)
+    if swap:
+        left, right = right, left
     stage("save", mp)
     out = output_path(path, fmt, ext, out_dir)
     if ext == ".mpo":

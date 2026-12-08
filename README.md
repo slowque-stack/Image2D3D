@@ -3,7 +3,8 @@
 Turn ordinary 2D pictures into 3D pictures on Windows, using the CPU only: no graphics card needed.
 
 Drop pictures (or whole folders) on the window, or on `Image2D3D.exe` itself, and the 3D
-versions are saved next to them, or in a folder you choose.
+versions are saved next to them, or in a folder you choose. The drop area shows the 2D picture
+being converted (and the last one when done), with its name and size.
 
 ## How it works
 
@@ -18,6 +19,7 @@ versions are saved next to them, or in a folder you choose.
 | Setting | Choices |
 |---|---|
 | 3D format | Side-by-side (full or half width), side-by-side crossed (R \| L), top-bottom (full or half height), anaglyph red-cyan, image \| depth map |
+| Swap eyes | Exchanges the two views: right view on the left (side-by-side), on top (top-bottom), stored first (MPO), or cyan-red instead of red-cyan (anaglyph). The checkbox label says which, for the format chosen. Not used by image \| depth map |
 | Save as | JPG, PNG, BMP, or MPO stereo photo (an MPO holds the left and right pictures themselves, so the 3D format doesn't apply) |
 | Depth model | **Small**: about 1.5 s per picture, bundled. **Large**: finer detail (plants, thin objects), about 6 s per picture, downloaded (1.3 GB) the first time you choose it |
 | 3D strength | Total left/right shift, in % of the picture width (default 3) |

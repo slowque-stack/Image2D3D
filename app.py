@@ -24,7 +24,9 @@ EXE_DIR = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen
 USER_DIR = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), APP)
 MODEL_DIRS = [os.path.join(HERE, "models"), os.path.join(EXE_DIR, "models"), os.path.join(USER_DIR, "models")]
 SETTINGS = os.path.join(USER_DIR, "settings.json")
-DEFAULTS = dict(format="sbs", ext=".jpg", model="small", strength=3.0, popout=50, quality=95, out_dir="")
+DEFAULTS = dict(format="sbs", ext=".jpg", model="small", strength=3.0, popout=50, quality=95, out_dir="",
+                swap=False)
+DROP_HINT = "Drop 2D pictures or folders here\n\nor click to choose"
 
 # ---- Windows drag and drop onto a Tk window ---------------------------------------------
 user32, shell32 = ctypes.windll.user32, ctypes.windll.shell32
@@ -124,10 +126,21 @@ class App:
             pass
 
         pad = dict(padx=10, pady=4)
-        self.drop = tk.Label(root, text="Drop 2D pictures or folders here\n\nor click to choose",
-                             relief="groove", bd=2, height=7, cursor="hand2", font=("Segoe UI", 11))
-        self.drop.pack(fill="x", padx=10, pady=(10, 6))
-        self.drop.bind("<Button-1>", lambda e: self.choose())
+        # drop area; shows the 2D picture being converted (and the last one when done)
+        scale = float(root.tk.call("tk", "scaling")) / 1.333  # 1.0 at 100% display scale
+        box = tk.Frame(root, height=int(240 * scale), relief="groove", bd=2, cursor="hand2")
+        box.pack(fill="x", padx=10, pady=(10, 6))
+        box.pack_propagate(False)
+        self.drop = tk.Label(box, text=DROP_HINT, font=("Segoe UI", 11), compound="top", cursor="hand2")
+        self.drop.pack(fill="both", expand=True)
+        # width=1: the caption takes the box's width instead of widening the window
+        self.caption = tk.Label(box, text="", font=("Segoe UI", 9), fg="#555", cursor="hand2", width=1)
+        self.thumb = None  # the PhotoImage on show; Tk drops images nothing refers to
+        self.thumb_box = (int(600 * scale), int(200 * scale))  # read by the worker to size thumbnails
+        self.drop.bind("<Configure>", lambda e: setattr(
+            self, "thumb_box", (max(40, e.width - 8), max(40, e.height - 8))))
+        for w in (box, self.drop, self.caption):
+            w.bind("<Button-1>", lambda e: self.choose())
 
         f = ttk.Frame(root)
         f.pack(fill="x", **pad)
@@ -141,16 +154,19 @@ class App:
         self.model.set(depth.MODELS.get(self.s["model"], depth.MODELS["small"])[0])
         self.strength = tk.DoubleVar(value=self.s["strength"])
         self.popout = tk.IntVar(value=self.s["popout"])
-        rows = [("3D format", self.fmt), ("Save as", self.ext), ("Depth model", self.model)]
+        self.swap = tk.BooleanVar(value=bool(self.s["swap"]))
+        self.swap_btn = ttk.Checkbutton(f, variable=self.swap, command=self._changed)
+        rows = [("3D format", self.fmt), ("Swap eyes", self.swap_btn), ("Save as", self.ext),
+                ("Depth model", self.model)]
         for r, (label, w) in enumerate(rows):
             ttk.Label(f, text=label).grid(row=r, column=0, sticky="w", pady=3)
             w.grid(row=r, column=1, columnspan=2, sticky="ew", pady=3)
-        self._slider(f, 3, "3D strength", self.strength, 0.5, 8.0, lambda v: "%.1f" % v)
-        self._slider(f, 4, "Pop-out", self.popout, 0, 100, lambda v: "%d%%" % v)
-        ttk.Label(f, text="Save to").grid(row=5, column=0, sticky="w", pady=3)
+        self._slider(f, 4, "3D strength", self.strength, 0.5, 8.0, lambda v: "%.1f" % v)
+        self._slider(f, 5, "Pop-out", self.popout, 0, 100, lambda v: "%d%%" % v)
+        ttk.Label(f, text="Save to").grid(row=6, column=0, sticky="w", pady=3)
         self.out_label = ttk.Label(f, text="")
-        self.out_label.grid(row=5, column=1, sticky="ew")
-        ttk.Button(f, text="Change…", command=self.choose_out).grid(row=5, column=2, sticky="e")
+        self.out_label.grid(row=6, column=1, sticky="ew")
+        ttk.Button(f, text="Change…", command=self.choose_out).grid(row=6, column=2, sticky="e")
         self._show_out()
         self.fmt.bind("<<ComboboxSelected>>", lambda e: self._changed())
         self.ext.bind("<<ComboboxSelected>>", lambda e: self._changed())
@@ -190,8 +206,24 @@ class App:
         s["model"] = self._key(self.model, [(k, m[0]) for k, m in self.depth.MODELS.items()])
         s["strength"] = round(float(self.strength.get()), 1)
         s["popout"] = int(round(float(self.popout.get())))
+        s["swap"] = bool(self.swap.get())
         # an MPO holds the left and right pictures themselves: no layout to choose
         self.fmt.config(state="disabled" if s["ext"] == ".mpo" else "readonly")
+        # the swap switch, worded for the layout it changes
+        if s["ext"] == ".mpo":
+            text = "Left ↔ right (store the right view first)"
+        elif s["format"] in ("tb", "htb"):
+            text = "Top ↔ bottom (right view on top)"
+        elif s["format"] == "anaglyph":
+            text = "Left ↔ right (for cyan-red glasses)"
+        elif s["format"] == "rgbd":
+            text = "Not used by image | depth map"
+        elif s["format"] == "sbs_rl":
+            text = "Left ↔ right (gives L | R)"
+        else:
+            text = "Left ↔ right (right view on the left)"
+        self.swap_btn.config(text=text, state="disabled" if s["format"] == "rgbd" and s["ext"] != ".mpo"
+                             else "normal")
 
     def _model_changed(self):
         prev = self.s["model"]
@@ -255,6 +287,24 @@ class App:
             self.estimators[key] = self.depth.DepthEstimator(path)
         return self.estimators[key]
 
+    def thumbnail(self, rgb):
+        """The 2D picture scaled to fit the drop area (a PIL image; Tk images are made on the UI thread)."""
+        from PIL import Image
+        w, h = self.thumb_box
+        h -= 24  # room for the caption
+        im = Image.fromarray(rgb)
+        im.thumbnail((max(w, 1), max(h, 1)), Image.LANCZOS)
+        return im
+
+    def show_picture(self, path, im, size):
+        from PIL import ImageTk
+        self.thumb = ImageTk.PhotoImage(im)
+        self.drop.config(image=self.thumb, text="")
+        self.caption.config(text="%s   %d × %d   -   drop more pictures or click to choose"
+                            % (os.path.basename(path), size[0], size[1]))
+        if not self.caption.winfo_ismapped():
+            self.caption.pack(side="bottom", fill="x", before=self.drop)
+
     def worker(self):
         while True:
             job = self.jobs.get()
@@ -271,7 +321,10 @@ class App:
                     out = self.stereo.convert(path, est, o["format"], o["ext"],
                                               strength=o["strength"], focus=1.0 - o["popout"] / 100.0,
                                               quality=o["quality"], out_dir=o["out_dir"] or None,
-                                              stage=lambda s, mp: self.ui.put(("stage", s, mp, time.time())))
+                                              swap=o["swap"],
+                                              stage=lambda s, mp: self.ui.put(("stage", s, mp, time.time())),
+                                              picture=lambda rgb, p=path: self.ui.put(
+                                                  ("picture", p, self.thumbnail(rgb), (rgb.shape[1], rgb.shape[0]))))
                     self.ui.put(("saved", out, time.time() - t))
             except Exception as e:  # keep going with the next picture
                 traceback.print_exc()
@@ -297,6 +350,8 @@ class App:
                     p.loading(m[1])
                 elif m[0] == "start":
                     p.start(m[1], m[2])
+                elif m[0] == "picture":
+                    self.show_picture(m[1], m[2], m[3])
                 elif m[0] == "stage":
                     p.stage(m[1], m[2], m[3])
                 elif m[0] == "saved":
