@@ -127,6 +127,27 @@ def compose(fmt, img, dep, left, right):
     raise ValueError("unknown format: %s" % fmt)
 
 
+# ---- 16:9 canvas ------------------------------------------------------------------------
+def fit_canvas(img, dep, aspect=(16, 9)):
+    """Centre the picture on the smallest 16:9 canvas that holds it: the longer side of the
+    picture sets the canvas size, so nothing is cropped or scaled. The bars are black and
+    sit at the far depth, so the picture reads as a window on the 3D screen."""
+    h, w = img.shape[:2]
+    aw, ah = aspect
+    if w * ah == h * aw:
+        return img, dep
+    if w * ah > h * aw:  # wider than 16:9: width fixed, bars top and bottom
+        cw, ch = w, -(-w * ah // aw)
+    else:  # taller than 16:9 (portrait, square, 4:3...): height fixed, bars left and right
+        cw, ch = -(-h * aw // ah), h
+    x, y = (cw - w) // 2, (ch - h) // 2
+    canvas = np.zeros((ch, cw, 3), np.uint8)
+    canvas[y:y + h, x:x + w] = img
+    dcanvas = np.zeros((ch, cw), dep.dtype)
+    dcanvas[y:y + h, x:x + w] = dep
+    return canvas, dcanvas
+
+
 # ---- files -----------------------------------------------------------------------------
 def read_image(path):
     """Any picture -> RGB uint8, EXIF rotation applied (first frame of animations)."""
@@ -173,12 +194,13 @@ STAGES = ("read", "depth", "views", "save")
 
 
 def convert(path, estimator, fmt, ext, strength=3.0, focus=0.5, quality=95, out_dir=None, swap=False,
-            stage=None, picture=None, cache=None):
+            stage=None, picture=None, cache=None, canvas=True):
     """One 2D picture -> its 3D file. Returns the output path.
     swap: exchange the two eye views (left <-> right, top <-> bottom, anaglyph colours, MPO order).
     stage(name, megapixels) is called as each of STAGES it runs starts (megapixels None before
     reading); picture(rgb) gets the 2D picture. cache (get(key) / put(key, value)) keeps the
-    picture and its depth map, so converting it again with other settings skips read and depth."""
+    picture and its depth map, so converting it again with other settings skips read and depth.
+    canvas: place the picture on a 16:9 canvas (black bars) before making the 3D views."""
     stage = stage or (lambda name, mp: None)
     st = os.stat(path)
     key = (os.path.abspath(path), st.st_mtime_ns, st.st_size, estimator.path)
@@ -196,6 +218,8 @@ def convert(path, estimator, fmt, ext, strength=3.0, focus=0.5, quality=95, out_
         dep = estimator.depth(img)
         if cache is not None:
             cache.put(key, (img, dep))
+    if canvas:
+        img, dep = fit_canvas(img, dep)
     mp = img.shape[0] * img.shape[1] / 1e6
     stage("views", mp)
     left, right = synthesize(img, dep, strength, focus)

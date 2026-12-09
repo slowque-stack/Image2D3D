@@ -52,6 +52,7 @@ model makes new depth maps.
 |---|---|
 | 3D format | Side-by-side (full or half width), side-by-side crossed (R \| L), top-bottom (full or half height), anaglyph red-cyan, image \| depth map |
 | Swap eyes | Exchanges the two views: right view on the left (side-by-side), on top (top-bottom), stored first (MPO), or cyan-red instead of red-cyan (anaglyph). The checkbox label says which, for the format chosen. Not used by image \| depth map |
+| Canvas | **Fit on a 16:9 canvas** (on by default): a picture that isn't 16:9 is centred on a black 16:9 canvas sized from its longest side (e.g. a 1000 × 2000 portrait goes on a 3556 × 2000 canvas), so nothing is cropped or scaled and the 3D fills a 16:9 display correctly. The bars sit at the far depth. Turn it off to keep the picture's own shape |
 | Save as | JPG, PNG, BMP, or MPO stereo photo (an MPO holds the left and right pictures themselves, so the 3D format doesn't apply) |
 | Depth model | **Small**: about 1.5 s per picture, bundled. **Large**: finer detail (plants, thin objects), about 6 s per picture, downloaded (1.3 GB) the first time you choose it |
 | 3D strength | Total left/right shift, in % of the picture width (default 3) |

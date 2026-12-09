@@ -25,7 +25,7 @@ USER_DIR = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"
 MODEL_DIRS = [os.path.join(HERE, "models"), os.path.join(EXE_DIR, "models"), os.path.join(USER_DIR, "models")]
 SETTINGS = os.path.join(USER_DIR, "settings.json")
 DEFAULTS = dict(format="sbs", ext=".jpg", model="small", strength=3.0, popout=50, quality=95, out_dir="",
-                swap=False, subfolders=True)
+                swap=False, subfolders=True, canvas=True)
 DROP_HINT = "Drop 2D pictures or folders here\n\nor click to add pictures"
 
 # ---- Windows drag and drop onto a Tk window ---------------------------------------------
@@ -181,17 +181,20 @@ class App:
         self.popout = tk.IntVar(value=self.s["popout"])
         self.swap = tk.BooleanVar(value=bool(self.s["swap"]))
         self.swap_btn = ttk.Checkbutton(f, variable=self.swap, command=self._changed)
-        rows = [("3D format", self.fmt), ("Swap eyes", self.swap_btn), ("Save as", self.ext),
-                ("Depth model", self.model)]
+        self.canvas = tk.BooleanVar(value=bool(self.s["canvas"]))
+        canvas_btn = ttk.Checkbutton(f, variable=self.canvas, command=self._changed,
+                                     text="Fit on a 16:9 canvas (black bars, nothing cropped)")
+        rows = [("3D format", self.fmt), ("Swap eyes", self.swap_btn), ("Canvas", canvas_btn),
+                ("Save as", self.ext), ("Depth model", self.model)]
         for r, (label, w) in enumerate(rows):
             ttk.Label(f, text=label).grid(row=r, column=0, sticky="w", pady=3)
             w.grid(row=r, column=1, columnspan=2, sticky="ew", pady=3)
-        self._slider(f, 4, "3D strength", self.strength, 0.5, 8.0, lambda v: "%.1f" % v)
-        self._slider(f, 5, "Pop-out", self.popout, 0, 100, lambda v: "%d%%" % v)
-        ttk.Label(f, text="Save to").grid(row=6, column=0, sticky="w", pady=3)
+        self._slider(f, 5, "3D strength", self.strength, 0.5, 8.0, lambda v: "%.1f" % v)
+        self._slider(f, 6, "Pop-out", self.popout, 0, 100, lambda v: "%d%%" % v)
+        ttk.Label(f, text="Save to").grid(row=7, column=0, sticky="w", pady=3)
         self.out_label = ttk.Label(f, text="")
-        self.out_label.grid(row=6, column=1, sticky="ew")
-        ttk.Button(f, text="Change…", command=self.choose_out).grid(row=6, column=2, sticky="e")
+        self.out_label.grid(row=7, column=1, sticky="ew")
+        ttk.Button(f, text="Change…", command=self.choose_out).grid(row=7, column=2, sticky="e")
         self._show_out()
         self.fmt.bind("<<ComboboxSelected>>", lambda e: self._changed())
         self.ext.bind("<<ComboboxSelected>>", lambda e: self._changed())
@@ -258,6 +261,7 @@ class App:
         s["strength"] = round(float(self.strength.get()), 1)
         s["popout"] = int(round(float(self.popout.get())))
         s["swap"] = bool(self.swap.get())
+        s["canvas"] = bool(self.canvas.get())
         # an MPO holds the left and right pictures themselves: no layout to choose
         self.fmt.config(state="disabled" if s["ext"] == ".mpo" else "readonly")
         # the swap switch, worded for the layout it changes
@@ -428,7 +432,7 @@ class App:
                     out = self.stereo.convert(path, est, o["format"], o["ext"],
                                               strength=o["strength"], focus=1.0 - o["popout"] / 100.0,
                                               quality=o["quality"], out_dir=out_dir,
-                                              swap=o["swap"], cache=self.cache,
+                                              swap=o["swap"], cache=self.cache, canvas=o.get("canvas", True),
                                               stage=lambda s, mp: self.ui.put(("stage", s, mp, time.time())),
                                               picture=lambda rgb, p=path: self.ui.put(
                                                   ("picture", p, self.thumbnail(rgb), (rgb.shape[1], rgb.shape[0]))))
