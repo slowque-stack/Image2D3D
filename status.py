@@ -93,6 +93,7 @@ class StatusPanel(ttk.LabelFrame):
 
         self.columnconfigure(1, weight=1)
         px = int(round(16 * float(self.tk.call("tk", "scaling")) / 1.333))  # 16 px at 100% display scale
+        self.faint = "#aaa"
         self.light = tk.Canvas(self, width=px, height=px, highlightthickness=0, bd=0)
         self.dot = self.light.create_oval(1, 1, px - 1, px - 1, fill=LIGHT["idle"], outline="")
         self.light.grid(row=0, column=0, sticky="w", padx=(0, px // 2))
@@ -100,7 +101,7 @@ class StatusPanel(ttk.LabelFrame):
         self.head.grid(row=0, column=1, sticky="w")
         self.pct = ttk.Label(self, text="", font=("Segoe UI", 16, "bold"), width=5, anchor="e")
         self.pct.grid(row=0, column=2, rowspan=2, sticky="e")
-        self.step = ttk.Label(self, text="", foreground="#555")
+        self.step = ttk.Label(self, text="")
         self.step.grid(row=1, column=0, columnspan=2, sticky="w", pady=(2, 4))
         ttk.Label(self, text="This picture").grid(row=2, column=0, columnspan=2, sticky="w")
         self.bar_pic = ttk.Progressbar(self, maximum=1000)
@@ -109,10 +110,17 @@ class StatusPanel(ttk.LabelFrame):
         self.all_label.grid(row=4, column=0, columnspan=2, sticky="w")
         self.bar_all = ttk.Progressbar(self, maximum=1000)
         self.bar_all.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(1, 4))
-        self.detail = ttk.Label(self, text="", foreground="#555")
+        self.detail = ttk.Label(self, text="")
         self.detail.grid(row=6, column=0, columnspan=2, sticky="w")
         self.open_btn = ttk.Button(self, text="Open folder", command=open_folder, state="disabled")
         self.open_btn.grid(row=6, column=2, sticky="e")
+
+    def restyle(self, colors):
+        """After a light/dark switch."""
+        self.light.config(bg=colors["bg"])
+        self.step.config(foreground=colors["muted"])
+        self.detail.config(foreground=colors["muted"])
+        self.faint = colors["faint"]
 
     def attach_taskbar(self, hwnd):
         self.taskbar = Taskbar(hwnd)
@@ -236,7 +244,7 @@ class StatusPanel(ttk.LabelFrame):
         color = LIGHT["busy2"] if blink else LIGHT["busy"] if busy else LIGHT[self.mode] if self.mode in LIGHT else LIGHT["idle"]
         self.light.itemconfig(self.dot, fill=color)
         multi = self.total > 1
-        self.all_label.config(foreground="" if multi else "#aaa")
+        self.all_label.config(foreground="" if multi else self.faint)
 
         if self.mode == "download":
             f = self.dl[0] / max(self.dl[1], 1)

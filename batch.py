@@ -51,8 +51,6 @@ def out_dir_for(path, root, out_dir):
 
 
 class BatchList(ttk.Frame):
-    STATUS_COLORS = {"done": "#1e7e34", "failed": "#c62828", "busy": "#1a5fb4", "waiting": "#555"}
-
     def __init__(self, parent, add_files, add_folder, on_select, on_change, subfolders=True, rows=6):
         super().__init__(parent)
         self.items = {}  # iid -> (path, root)
@@ -71,10 +69,6 @@ class BatchList(ttk.Frame):
         self.remove_btn = ttk.Button(bar, text="Remove", command=self.remove_selected)
         self.remove_btn.pack(side="right", padx=(0, 4))
 
-        # ttk's Treeview doesn't scale its row height with the display; size rows from the font
-        import tkinter.font as tkfont
-        line = tkfont.nametofont("TkDefaultFont").metrics("linespace")
-        ttk.Style(self).configure("Treeview", rowheight=line + max(4, line // 3))
         cols = ("folder", "status", "output")
         self.tree = ttk.Treeview(self, columns=cols, height=rows, selectmode="extended")
         self.tree.heading("#0", text="Picture", anchor="w")
@@ -84,14 +78,21 @@ class BatchList(ttk.Frame):
         scale = float(self.tk.call("tk", "scaling")) / 1.333
         for c, w in (("#0", 150), ("folder", 90), ("status", 80), ("output", 160)):
             self.tree.column(c, width=int(w * scale), minwidth=int(50 * scale), stretch=True)
-        for tag, color in self.STATUS_COLORS.items():
-            self.tree.tag_configure(tag, foreground=color)
         sb = ttk.Scrollbar(self, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
         self.tree.grid(row=1, column=0, sticky="nsew")
         sb.grid(row=1, column=1, sticky="ns")
         self.tree.bind("<<TreeviewSelect>>", lambda e: self._selected(on_select))
         self.tree.bind("<Delete>", lambda e: self.remove_selected())
+
+    def restyle(self, colors):
+        """After a light/dark switch: row height (a per-theme style) and the status colors."""
+        # ttk's Treeview doesn't scale its row height with the display; size rows from the font
+        import tkinter.font as tkfont
+        line = tkfont.nametofont("TkDefaultFont").metrics("linespace")
+        ttk.Style(self).configure("Treeview", rowheight=line + max(4, line // 3))
+        for tag in ("done", "failed", "busy", "waiting"):
+            self.tree.tag_configure(tag, foreground=colors[tag])
 
     # contents
     def add(self, paths):

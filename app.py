@@ -151,8 +151,9 @@ class App:
                              wraplength=int(260 * scale))
         self.drop.pack(fill="both", expand=True)
         # width=1: the caption takes the box's width instead of widening the window
-        self.caption = tk.Label(box, text="", font=("Segoe UI", 9), fg="#555", cursor="hand2", width=1,
+        self.caption = tk.Label(box, text="", font=("Segoe UI", 9), cursor="hand2", width=1,
                                 justify="center")
+        self.box = box
         self.thumb = None  # the PhotoImage on show; Tk drops images nothing refers to
         self.thumb_box = (int(290 * scale), int(210 * scale))  # read by the worker to size thumbnails
         self.drop.bind("<Configure>", lambda e: setattr(
@@ -196,8 +197,6 @@ class App:
         self.ext.bind("<<ComboboxSelected>>", lambda e: self._changed())
         self.model.bind("<<ComboboxSelected>>", lambda e: self._model_changed())
 
-        st = ttk.Style(root)
-        st.configure("Convert.TButton", font=("Segoe UI", 11, "bold"), padding=(10, 6))
         self.convert_btn = ttk.Button(root, text="Convert", style="Convert.TButton", command=self.convert,
                                       state="disabled")
         self.convert_btn.pack(fill="x", padx=10, pady=(6, 2))
@@ -206,6 +205,12 @@ class App:
         import status
         self.panel = status.StatusPanel(root, self.open_folder)
         self.panel.pack(fill="x", padx=10, pady=(6, 10))
+
+        import theme
+        self.theme = theme
+        self.theme_mode = None
+        self.theme_check = 0
+        self._follow_theme()
 
         self._changed()
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -216,6 +221,21 @@ class App:
         root.after(100, self.poll)
         if files:
             root.after(200, self.load, files)
+
+    def _follow_theme(self):
+        """Light or dark as Windows is set; checked again every second, so a change applies live."""
+        mode = self.theme.system_mode()
+        if mode == self.theme_mode:
+            return
+        self.theme_mode = mode
+        c = self.theme.apply(self.root, mode)
+        # styles belong to a ttk theme: set the app's own again after a switch
+        ttk.Style(self.root).configure("Convert.TButton", font=("Segoe UI", 11, "bold"), padding=(10, 6))
+        self.box.config(bg=c["bg"])
+        self.drop.config(bg=c["bg"], fg=c["fg"])
+        self.caption.config(bg=c["bg"], fg=c["muted"])
+        self.batch.restyle(c)
+        self.panel.restyle(c)
 
     def _slider(self, f, r, label, var, lo, hi, fmt):
         ttk.Label(f, text=label).grid(row=r, column=0, sticky="w", pady=3)
@@ -471,6 +491,9 @@ class App:
         except queue.Empty:
             pass
         self.panel.tick()
+        self.theme_check += 1
+        if self.theme_check % 10 == 0:
+            self._follow_theme()
         self.root.after(100, self.poll)
 
     def _short_out(self, iid, out):
