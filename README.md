@@ -2,6 +2,14 @@
 
 Turn ordinary 2D pictures into 3D pictures on Windows, using the CPU only: no graphics card needed.
 
+## Download
+
+**[Download the latest release](https://github.com/slowque-stack/Image2D3D/releases/latest)**:
+get the `Image2D3D-…-win64.zip` file, unzip it and run `Image2D3D.exe`. There is nothing to
+install; keep the other files next to the exe.
+
+## Using it
+
 1. **Add pictures to the batch list:** drop pictures or whole folders on the window or on
    `Image2D3D.exe`, click the preview area, or use **Add pictures…** / **Add folder…**. With
    **Include subfolders** on, a folder brings in the pictures of all its subfolders too. Pictures
