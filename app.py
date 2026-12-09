@@ -41,10 +41,13 @@ shell32.DragAcceptFiles.argtypes = [wt.HWND, wt.BOOL]
 shell32.DragQueryFileW.argtypes = [wt.HANDLE, wt.UINT, wt.LPWSTR, wt.UINT]
 shell32.DragQueryFileW.restype = wt.UINT
 shell32.DragFinish.argtypes = [wt.HANDLE]
+shell32.DragQueryPoint.argtypes = [wt.HANDLE, ctypes.POINTER(wt.POINT)]
+user32.ClientToScreen.argtypes = [wt.HWND, ctypes.POINTER(wt.POINT)]
 
 
 def accept_drops(root, dropped):
-    """Files dropped on the window go into the queue `dropped`. The window procedure runs inside
+    """Files dropped on the window go into the queue `dropped`, as (paths, (x, y)) with the
+    screen point they were dropped at. The window procedure runs inside
     Tk's own event dispatch, where calling back into Tk crashes Python, so it touches only the
     queue; the window's timer picks the paths up."""
     hwnd = int(root.wm_frame(), 16)
@@ -58,8 +61,11 @@ def accept_drops(root, dropped):
                 buf = ctypes.create_unicode_buffer(32768)
                 shell32.DragQueryFileW(wp, i, buf, 32768)
                 paths.append(buf.value)
+            pt = wt.POINT()
+            shell32.DragQueryPoint(wp, ctypes.byref(pt))
+            user32.ClientToScreen(h, ctypes.byref(pt))
             shell32.DragFinish(wp)
-            dropped.put(paths)
+            dropped.put((paths, (pt.x, pt.y)))
             return 0
         return user32.CallWindowProcW(old, h, msg, wp, lp)
 
@@ -129,6 +135,7 @@ class App:
         self.estimators = {}
         self.cache = DepthCache()
         self.preview_token = 0
+        self.preview_path = None  # the picture the preview shows, read again when the canvas switch changes
         self.last_out = None
         root.title("Image2D3D - 2D to 3D pictures")
         root.minsize(460, 0)
@@ -182,7 +189,7 @@ class App:
         self.swap = tk.BooleanVar(value=bool(self.s["swap"]))
         self.swap_btn = ttk.Checkbutton(f, variable=self.swap, command=self._changed)
         self.canvas = tk.BooleanVar(value=bool(self.s["canvas"]))
-        canvas_btn = ttk.Checkbutton(f, variable=self.canvas, command=self._changed,
+        canvas_btn = ttk.Checkbutton(f, variable=self.canvas, command=self._canvas_changed,
                                      text="Fit on a 16:9 canvas (black bars, nothing cropped)")
         rows = [("3D format", self.fmt), ("Swap eyes", self.swap_btn), ("Canvas", canvas_btn),
                 ("Save as", self.ext), ("Depth model", self.model)]
@@ -280,6 +287,11 @@ class App:
         self.swap_btn.config(text=text, state="disabled" if s["format"] == "rgbd" and s["ext"] != ".mpo"
                              else "normal")
 
+    def _canvas_changed(self):
+        self._changed()
+        if self.preview_path and not self.panel.pending:
+            self.preview(self.preview_path)
+
     def _model_changed(self):
         prev = self.s["model"]
         self._changed()
@@ -338,6 +350,24 @@ class App:
             return
         self.preview(self.batch.paths()[before])  # the first one added
 
+    def dropped_on(self, paths, point):
+        """A drop on the preview starts the list over (after asking, if it has pictures in it);
+        a drop anywhere else adds to the list."""
+        b = self.box
+        x, y = point[0] - b.winfo_rootx(), point[1] - b.winfo_rooty()
+        on_preview = 0 <= x < b.winfo_width() and 0 <= y < b.winfo_height()
+        n = len(self.batch)
+        if on_preview and n and not self.panel.pending:
+            ans = messagebox.askyesnocancel(
+                APP, "Clear the conversion list (%d picture%s) and start over with what you dropped?\n\n"
+                "Yes: clear the list, then add them\nNo: add them to the list\nCancel: do nothing"
+                % (n, "" if n == 1 else "s"), parent=self.root)
+            if ans is None:
+                return
+            if ans:
+                self.batch.clear()
+        self.load(paths)
+
     def _list_changed(self):
         if not self.panel.pending:
             self.panel.loaded(len(self.batch))
@@ -345,6 +375,7 @@ class App:
         if not len(self.batch):
             self.preview_token += 1  # drop any preview on its way
             self.thumb = None
+            self.preview_path = None
             self.drop.config(image="", text=DROP_HINT)
             self.caption.pack_forget()
 
@@ -352,11 +383,12 @@ class App:
         """Show a picture in the drop area, read off the UI thread."""
         self.preview_token += 1
         tok = self.preview_token
+        canvas = self.s["canvas"]
 
         def read():
             try:
                 rgb = self.stereo.read_image(path)
-                self.ui.put(("preview", tok, path, self.thumbnail(rgb), (rgb.shape[1], rgb.shape[0])))
+                self.ui.put(("preview", tok, path, self.thumbnail(rgb, canvas), (rgb.shape[1], rgb.shape[0]), canvas))
             except Exception as e:
                 self.ui.put(("preview_failed", tok, path, str(e)))
         threading.Thread(target=read, daemon=True).start()
@@ -367,6 +399,8 @@ class App:
         if not jobs or self.panel.pending:
             return
         self._changed()
+        if not self.confirm_out(jobs):
+            return
         opts = dict(self.s)
         self.panel.queued(len(jobs))  # before the jobs, so the worker's events find the counts
         for iid, path, root in jobs:
@@ -374,6 +408,30 @@ class App:
             out_dir = self.batch_mod.out_dir_for(path, root, opts["out_dir"] or None)
             self.jobs.put(("convert", iid, path, opts, out_dir))
         self._update_convert()
+
+    def confirm_out(self, jobs):
+        """Ask before converting, naming where the 3D pictures will go; No picks another folder."""
+        while True:
+            od = self.s["out_dir"]
+            if od:
+                where = [od]
+            else:  # folders: their 3D subfolder; single pictures: their own folder
+                where = []
+                for _, path, root in jobs:
+                    d = os.path.join(root, self.batch_mod.OUT_SUBDIR) if root else os.path.dirname(path)
+                    if os.path.normcase(d) not in map(os.path.normcase, where):
+                        where.append(os.path.normpath(d))
+            shown = "\n".join(where[:6]) + ("\n… and %d more folders" % (len(where) - 6) if len(where) > 6 else "")
+            n = len(jobs)
+            ans = messagebox.askyesnocancel(
+                APP, "Convert %d picture%s and save the 3D pictures to:\n\n%s\n\n"
+                "Yes: convert\nNo: choose another output folder\nCancel: don't convert"
+                % (n, "" if n == 1 else "s", shown), parent=self.root)
+            if ans is None:
+                return False
+            if ans:
+                return True
+            self.choose_out()
 
     def _update_convert(self):
         n = len(self.batch)
@@ -393,24 +451,35 @@ class App:
             self.estimators[key] = self.depth.DepthEstimator(path)
         return self.estimators[key]
 
-    def thumbnail(self, rgb):
-        """The 2D picture scaled to fit the drop area (a PIL image; Tk images are made on the UI thread)."""
-        from PIL import Image
+    def thumbnail(self, rgb, canvas=False):
+        """The 2D picture scaled to fit the drop area (a PIL image; Tk images are made on the UI thread).
+        canvas: show it on its 16:9 canvas, as it will be converted, with a grey outline so the black
+        bars show against a dark window too."""
+        from PIL import Image, ImageDraw
         w, h = self.thumb_box
         h -= int(44 * self.ui_scale)  # room for the two-line caption
+        if canvas:
+            rgb, _ = self.stereo.fit_canvas(rgb)
         im = Image.fromarray(rgb)
         im.thumbnail((max(w, 1), max(h, 1)), Image.LANCZOS)
+        if canvas:
+            ImageDraw.Draw(im).rectangle((0, 0, im.width - 1, im.height - 1), outline=(128, 128, 128))
         return im
 
-    def show_picture(self, path, im, size):
+    def show_picture(self, path, im, size, canvas=False):
         from PIL import ImageTk
+        self.preview_path = path
         self.thumb = ImageTk.PhotoImage(im)
         self.drop.config(image=self.thumb, text="")
         paths = self.batch.paths()
         n = len(paths)
         which = " (%d of %d)" % (paths.index(path) + 1, n) if n > 1 and path in paths else ""
-        self.caption.config(text="%s%s\n%d × %d   -   drop or click to add more"
-                            % (os.path.basename(path), which, size[0], size[1]))
+        cw, ch = self.stereo.canvas_size(*size)
+        if canvas and (cw, ch) != tuple(size):
+            line = "%d × %d  on a 16:9 canvas of %d × %d" % (size[0], size[1], cw, ch)
+        else:
+            line = "%d × %d   -   click to add more" % size
+        self.caption.config(text="%s%s\n%s" % (os.path.basename(path), which, line))
         if not self.caption.winfo_ismapped():
             self.caption.pack(side="bottom", fill="x", before=self.drop)
 
@@ -432,10 +501,10 @@ class App:
                     out = self.stereo.convert(path, est, o["format"], o["ext"],
                                               strength=o["strength"], focus=1.0 - o["popout"] / 100.0,
                                               quality=o["quality"], out_dir=out_dir,
-                                              swap=o["swap"], cache=self.cache, canvas=o.get("canvas", True),
+                                              swap=o["swap"], cache=self.cache, canvas=o["canvas"],
                                               stage=lambda s, mp: self.ui.put(("stage", s, mp, time.time())),
-                                              picture=lambda rgb, p=path: self.ui.put(
-                                                  ("picture", p, self.thumbnail(rgb), (rgb.shape[1], rgb.shape[0]))))
+                                              picture=lambda rgb, p=path, c=o["canvas"]: self.ui.put(
+                                                  ("picture", p, self.thumbnail(rgb, c), (rgb.shape[1], rgb.shape[0]), c)))
                     self.ui.put(("saved", iid, out, time.time() - t))
             except Exception as e:  # keep going with the next picture
                 traceback.print_exc()
@@ -451,7 +520,7 @@ class App:
     def poll(self):
         try:
             while True:
-                self.load(self.dropped.get_nowait())
+                self.dropped_on(*self.dropped.get_nowait())
         except queue.Empty:
             pass
         try:
@@ -464,10 +533,10 @@ class App:
                     self.batch.set_status(m[1], "busy", "Converting…")
                     p.start(m[2], m[3])
                 elif m[0] == "picture":
-                    self.show_picture(m[1], m[2], m[3])
+                    self.show_picture(m[1], m[2], m[3], m[4])
                 elif m[0] == "preview":
                     if m[1] == self.preview_token:
-                        self.show_picture(m[2], m[3], m[4])
+                        self.show_picture(m[2], m[3], m[4], m[5])
                 elif m[0] == "preview_failed":
                     if m[1] == self.preview_token:
                         self.thumb = None

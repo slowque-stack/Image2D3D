@@ -128,21 +128,28 @@ def compose(fmt, img, dep, left, right):
 
 
 # ---- 16:9 canvas ------------------------------------------------------------------------
-def fit_canvas(img, dep, aspect=(16, 9)):
+def canvas_size(w, h, aspect=(16, 9)):
+    """(width, height) of the smallest 16:9 canvas that holds a w x h picture."""
+    aw, ah = aspect
+    if w * ah >= h * aw:  # as wide as 16:9 or wider: width fixed, bars top and bottom
+        return w, -(-w * ah // aw)
+    return -(-h * aw // ah), h  # taller (portrait, square, 4:3...): height fixed, bars left and right
+
+
+def fit_canvas(img, dep=None, aspect=(16, 9)):
     """Centre the picture on the smallest 16:9 canvas that holds it: the longer side of the
     picture sets the canvas size, so nothing is cropped or scaled. The bars are black and
-    sit at the far depth, so the picture reads as a window on the 3D screen."""
+    sit at the far depth, so the picture reads as a window on the 3D screen.
+    dep may be None (for a preview): then None comes back for it."""
     h, w = img.shape[:2]
-    aw, ah = aspect
-    if w * ah == h * aw:
+    cw, ch = canvas_size(w, h, aspect)
+    if (cw, ch) == (w, h):
         return img, dep
-    if w * ah > h * aw:  # wider than 16:9: width fixed, bars top and bottom
-        cw, ch = w, -(-w * ah // aw)
-    else:  # taller than 16:9 (portrait, square, 4:3...): height fixed, bars left and right
-        cw, ch = -(-h * aw // ah), h
     x, y = (cw - w) // 2, (ch - h) // 2
     canvas = np.zeros((ch, cw, 3), np.uint8)
     canvas[y:y + h, x:x + w] = img
+    if dep is None:
+        return canvas, None
     dcanvas = np.zeros((ch, cw), dep.dtype)
     dcanvas[y:y + h, x:x + w] = dep
     return canvas, dcanvas
