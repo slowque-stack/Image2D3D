@@ -136,13 +136,14 @@ def canvas_size(w, h, aspect=(16, 9)):
     return -(-h * aw // ah), h  # taller (portrait, square, 4:3...): height fixed, bars left and right
 
 
-def fit_canvas(img, dep=None, aspect=(16, 9)):
+def fit_canvas(img, dep=None, aspect=(16, 9), size=None):
     """Centre the picture on the smallest 16:9 canvas that holds it: the longer side of the
     picture sets the canvas size, so nothing is cropped or scaled. The bars are black and
     sit at the far depth, so the picture reads as a window on the 3D screen.
+    size: (width, height) of the canvas instead, when the picture was scaled for it.
     dep may be None (for a preview): then None comes back for it."""
     h, w = img.shape[:2]
-    cw, ch = canvas_size(w, h, aspect)
+    cw, ch = size or canvas_size(w, h, aspect)
     if (cw, ch) == (w, h):
         return img, dep
     x, y = (cw - w) // 2, (ch - h) // 2
@@ -153,6 +154,45 @@ def fit_canvas(img, dep=None, aspect=(16, 9)):
     dcanvas = np.zeros((ch, cw), dep.dtype)
     dcanvas[y:y + h, x:x + w] = dep
     return canvas, dcanvas
+
+
+# ---- output size -----------------------------------------------------------------------
+MAX_SIDE = 16384
+
+
+def output_size(w, h, canvas=True, size=None):
+    """(width, height) of the 2D picture the 3D views are made from, for a w x h picture: the
+    picture, or its 16:9 canvas, scaled so that one side is as asked and the other keeps the
+    shape. size: ("w", pixels) or ("h", pixels); None or 0 pixels keeps the size it has."""
+    cw, ch = canvas_size(w, h) if canvas else (w, h)
+    if not size or not size[1]:
+        return cw, ch
+    by, n = size
+    n = max(16, min(MAX_SIDE, int(n)))
+    if canvas:  # exactly 16:9, not the canvas's own rounding
+        cw, ch = 16, 9
+    if by == "w":
+        return n, max(1, min(MAX_SIDE, int(round(ch * n / cw))))
+    return max(1, min(MAX_SIDE, int(round(cw * n / ch)))), n
+
+
+def fit_size(img, dep, canvas=True, size=None):
+    """The picture (and depth map) at the output size: scaled, then on its 16:9 canvas if
+    `canvas`. The picture itself is scaled, not the canvas, so the bars stay clean."""
+    h, w = img.shape[:2]
+    W, H = output_size(w, h, canvas, size)
+    if canvas:
+        cw, ch = canvas_size(w, h)
+        s = min(W / cw, H / ch)
+        pw, ph = max(1, min(W, int(round(w * s)))), max(1, min(H, int(round(h * s))))
+    else:
+        s, pw, ph = W / w, W, H
+    if (pw, ph) != (w, h):
+        img = cv2.resize(img, (pw, ph), interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_CUBIC)
+        dep = cv2.resize(dep, (pw, ph), interpolation=cv2.INTER_LINEAR)
+    if canvas:
+        img, dep = fit_canvas(img, dep, size=(W, H))
+    return img, dep
 
 
 # ---- files -----------------------------------------------------------------------------
@@ -201,13 +241,15 @@ STAGES = ("read", "depth", "views", "save")
 
 
 def convert(path, estimator, fmt, ext, strength=3.0, focus=0.5, quality=95, out_dir=None, swap=False,
-            stage=None, picture=None, cache=None, canvas=True):
+            stage=None, picture=None, cache=None, canvas=True, size=None):
     """One 2D picture -> its 3D file. Returns the output path.
     swap: exchange the two eye views (left <-> right, top <-> bottom, anaglyph colours, MPO order).
     stage(name, megapixels) is called as each of STAGES it runs starts (megapixels None before
     reading); picture(rgb) gets the 2D picture. cache (get(key) / put(key, value)) keeps the
     picture and its depth map, so converting it again with other settings skips read and depth.
-    canvas: place the picture on a 16:9 canvas (black bars) before making the 3D views."""
+    canvas: place the picture on a 16:9 canvas (black bars) before making the 3D views.
+    size: ("w", pixels) or ("h", pixels) to scale the 2D picture (its canvas, with canvas on)
+    to that width or height first, the other side following; None keeps its own size."""
     stage = stage or (lambda name, mp: None)
     st = os.stat(path)
     key = (os.path.abspath(path), st.st_mtime_ns, st.st_size, estimator.path)
@@ -225,8 +267,7 @@ def convert(path, estimator, fmt, ext, strength=3.0, focus=0.5, quality=95, out_
         dep = estimator.depth(img)
         if cache is not None:
             cache.put(key, (img, dep))
-    if canvas:
-        img, dep = fit_canvas(img, dep)
+    img, dep = fit_size(img, dep, canvas, size)
     mp = img.shape[0] * img.shape[1] / 1e6
     stage("views", mp)
     left, right = synthesize(img, dep, strength, focus)

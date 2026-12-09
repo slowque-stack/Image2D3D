@@ -74,6 +74,12 @@ def _dark_styles(st, c):
            background=[("active", c["hover"]), ("pressed", c["pressed"])],
            selectbackground=[("readonly", c["field"])], selectforeground=[("readonly", c["fg"])],
            arrowcolor=[("disabled", c["disabled"])])
+    st.configure("Muted.TLabel", foreground=c["muted"])
+    st.configure("TEntry", fieldbackground=c["field"], foreground=c["fg"], insertcolor=c["fg"],
+                 lightcolor=c["field"], darkcolor=c["field"], bordercolor=c["border"],
+                 selectbackground=c["sel"], selectforeground=c["sel_fg"])
+    st.map("TEntry", fieldbackground=[("disabled", c["bg"])], foreground=[("disabled", c["disabled"])],
+           lightcolor=[("focus", c["accent"])], bordercolor=[("focus", c["accent"])])
     st.configure("Horizontal.TScale", background=c["accent"], troughcolor=c["trough"], bordercolor=c["border"],
                  lightcolor=c["accent"], darkcolor=c["accent"], sliderlength=px(12), sliderthickness=px(18),
                  gripcount=0)

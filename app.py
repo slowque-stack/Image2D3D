@@ -25,7 +25,8 @@ USER_DIR = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"
 MODEL_DIRS = [os.path.join(HERE, "models"), os.path.join(EXE_DIR, "models"), os.path.join(USER_DIR, "models")]
 SETTINGS = os.path.join(USER_DIR, "settings.json")
 DEFAULTS = dict(format="sbs", ext=".jpg", model="small", strength=3.0, popout=50, quality=95, out_dir="",
-                swap=False, subfolders=True, canvas=True)
+                swap=False, subfolders=True, canvas=True,
+                size=0, size_by="w", size_on=False, out_on=None)
 DROP_HINT = "Drop 2D pictures or folders here\n\nor click to add pictures"
 
 # ---- Windows drag and drop onto a Tk window ---------------------------------------------
@@ -82,6 +83,8 @@ def load_settings():
             s.update({k: v for k, v in json.load(f).items() if k in DEFAULTS})
     except (OSError, ValueError):
         pass
+    if s["out_on"] is None:  # settings from before the switch: on if a folder was chosen
+        s["out_on"] = bool(s["out_dir"])
     return s
 
 
@@ -136,6 +139,8 @@ class App:
         self.cache = DepthCache()
         self.preview_token = 0
         self.preview_path = None  # the picture the preview shows, read again when the canvas switch changes
+        self.preview_size = None  # its (width, height), for the output size box that follows
+        self.preview_canvas = False  # whether it is shown on its 16:9 canvas
         self.last_out = None
         root.title("Image2D3D - 2D to 3D pictures")
         root.minsize(460, 0)
@@ -191,17 +196,23 @@ class App:
         self.canvas = tk.BooleanVar(value=bool(self.s["canvas"]))
         canvas_btn = ttk.Checkbutton(f, variable=self.canvas, command=self._canvas_changed,
                                      text="Fit on a 16:9 canvas (black bars, nothing cropped)")
+        size_row = self._size_boxes(f)
         rows = [("3D format", self.fmt), ("Swap eyes", self.swap_btn), ("Canvas", canvas_btn),
-                ("Save as", self.ext), ("Depth model", self.model)]
+                ("Output size", size_row), ("Save as", self.ext), ("Depth model", self.model)]
         for r, (label, w) in enumerate(rows):
             ttk.Label(f, text=label).grid(row=r, column=0, sticky="w", pady=3)
             w.grid(row=r, column=1, columnspan=2, sticky="ew", pady=3)
-        self._slider(f, 5, "3D strength", self.strength, 0.5, 8.0, lambda v: "%.1f" % v)
-        self._slider(f, 6, "Pop-out", self.popout, 0, 100, lambda v: "%d%%" % v)
-        ttk.Label(f, text="Save to").grid(row=7, column=0, sticky="w", pady=3)
-        self.out_label = ttk.Label(f, text="")
-        self.out_label.grid(row=7, column=1, sticky="ew")
-        ttk.Button(f, text="Change…", command=self.choose_out).grid(row=7, column=2, sticky="e")
+        self._slider(f, 6, "3D strength", self.strength, 0.5, 8.0, lambda v: "%.1f" % v)
+        self._slider(f, 7, "Pop-out", self.popout, 0, 100, lambda v: "%d%%" % v)
+        ttk.Label(f, text="Save to").grid(row=8, column=0, sticky="w", pady=3)
+        out_row = ttk.Frame(f)
+        out_row.grid(row=8, column=1, sticky="ew")
+        self.out_on = tk.BooleanVar(value=bool(self.s["out_on"]))
+        ttk.Checkbutton(out_row, text="Output folder:", variable=self.out_on,
+                        command=self._out_toggled).pack(side="left", padx=(0, 6))
+        self.out_label = ttk.Label(out_row, text="")
+        self.out_label.pack(side="left", fill="x", expand=True)
+        ttk.Button(f, text="Change…", command=self.choose_out).grid(row=8, column=2, sticky="e")
         self._show_out()
         self.fmt.bind("<<ComboboxSelected>>", lambda e: self._changed())
         self.ext.bind("<<ComboboxSelected>>", lambda e: self._changed())
@@ -287,8 +298,99 @@ class App:
         self.swap_btn.config(text=text, state="disabled" if s["format"] == "rgbd" and s["ext"] != ".mpo"
                              else "normal")
 
+    # output size: two linked boxes; the one typed in sets the size, the other follows the shape
+    def _size_boxes(self, parent):
+        row = ttk.Frame(parent)
+        self.size_on = tk.BooleanVar(value=bool(self.s["size_on"]))
+        ttk.Checkbutton(row, text="Resize to", variable=self.size_on,
+                        command=self._size_toggled).pack(side="left", padx=(0, 6))
+        self.size_entries = {}
+        self.size_vars = {"w": tk.StringVar(), "h": tk.StringVar()}
+        self.size_lock = False
+        ok = (self.root.register(lambda v: v == "" or (v.isdigit() and len(v) <= 5)), "%P")
+        for i, by in enumerate(("w", "h")):
+            e = ttk.Entry(row, textvariable=self.size_vars[by], width=7, justify="right",
+                          validate="key", validatecommand=ok)
+            e.pack(side="left")
+            self.size_entries[by] = e
+            e.bind("<Return>", lambda ev: "break")  # Enter in a box doesn't start converting
+            if not i:
+                ttk.Label(row, text="×").pack(side="left", padx=4)
+            self.size_vars[by].trace_add("write", lambda *a, b=by: self._size_typed(b))
+        self.size_hint = ttk.Label(row, text="")
+        self.size_hint.pack(side="left", padx=(8, 0))
+        try:
+            n = int(self.s["size"])
+        except (TypeError, ValueError):
+            n = 0
+        self.s["size"] = n if 16 <= n <= self.stereo.MAX_SIDE else 0
+        if self.s["size_by"] not in ("w", "h"):
+            self.s["size_by"] = "w"
+        self._show_size()
+        return row
+
+    def _size_toggled(self):
+        self.s["size_on"] = bool(self.size_on.get())
+        self._show_size()
+        if self.s["size_on"]:
+            e = self.size_entries[self.s["size_by"]]
+            e.focus_set()
+            e.select_range(0, "end")
+
+    def _size_typed(self, by):
+        if self.size_lock:
+            return
+        text = self.size_vars[by].get()
+        self.s["size_by"] = by
+        self.s["size"] = int(text) if text else 0
+        self._show_size(typing=True)
+
+    def size_option(self):
+        """The output size for stereo.convert: ("w" or "h", pixels), or None for the picture's own
+        (the Resize switch off, or no size typed)."""
+        n = self.s["size"]
+        return (self.s["size_by"], n) if self.s["size_on"] and 16 <= n <= self.stereo.MAX_SIDE else None
+
+    def _show_size(self, typing=False):
+        """Fill the box that follows: from 16:9 with the canvas on, else from the previewed picture."""
+        by, n = self.s["size_by"], self.s["size"]
+        other = "h" if by == "w" else "w"
+        ref = (16, 9) if self.s["canvas"] else self.preview_size
+        follow = ""
+        if n >= 16 and ref:
+            W, H = self.stereo.output_size(ref[0], ref[1], False, (by, n))
+            if self.s["canvas"] and self.preview_size:  # the same numbers conversion will give
+                W, H = self.stereo.output_size(*self.preview_size, True, (by, n))
+            follow = str(H if by == "w" else W)
+        self.size_lock = True
+        try:
+            if not typing:
+                self.size_vars[by].set(str(n) if n else "")
+            self.size_vars[other].set(follow)
+        finally:
+            self.size_lock = False
+        on = self.s["size_on"]
+        for e in self.size_entries.values():
+            e.config(state="normal" if on else "disabled")
+        if not on:
+            hint = "off: each picture keeps its own size"
+        elif not n:
+            hint = "pixels; type the width or the height"
+        elif n < 16:
+            hint = "at least 16 pixels"
+        elif self.s["canvas"]:
+            hint = "16:9; the other side follows"
+        elif by == "w":
+            hint = "width; the height follows each picture's shape"
+        else:
+            hint = "height; the width follows each picture's shape"
+        self.size_hint.config(text=hint)
+        if self.preview_path and self.preview_size:
+            self._caption()
+
     def _canvas_changed(self):
         self._changed()
+        self._show_size()
         if self.preview_path and not self.panel.pending:
             self.preview(self.preview_path)
 
@@ -310,19 +412,34 @@ class App:
             self.model.set(self.depth.MODELS[prev][0])
             self._changed()
 
+    def out_dir(self):
+        """The chosen output folder while its switch is on, else "" (next to the input pictures)."""
+        return self.s["out_dir"] if self.s["out_on"] and self.s["out_dir"] else ""
+
     def _show_out(self):
-        d = self.s["out_dir"]
+        self.out_on.set(bool(self.out_dir()))
+        d = self.out_dir()
         if d and len(d) > 48:  # keep the window narrow: drive … last folders
             d = d[:3] + "…" + d[-44:]
-        self.out_label.config(text=d if d else "Next to each picture (folders: their 3D subfolder)")
+        self.out_label.config(text=d if d else "off: next to each input picture (folders: their 3D subfolder)",
+                              style="TLabel" if d else "Muted.TLabel")
+
+    def _out_toggled(self):
+        """Ticked: save to the chosen folder (asks for one if none yet); unticked: next to the pictures.
+        The folder is remembered either way."""
+        if self.out_on.get() and not self.s["out_dir"]:
+            self.choose_out()
+            return
+        self.s["out_on"] = bool(self.out_on.get())
+        self._show_out()
 
     def choose_out(self):
+        """Pick the output folder; picking one turns the switch on. Cancel changes nothing."""
         d = filedialog.askdirectory(parent=self.root, title="Save 3D pictures to",
                                     initialdir=self.s["out_dir"] or None)
         if d:
             self.s["out_dir"] = os.path.normpath(d)
-        elif self.s["out_dir"] and messagebox.askyesno(APP, "Save next to each picture again?", parent=self.root):
-            self.s["out_dir"] = ""
+            self.s["out_on"] = True
         self._show_out()
 
     def choose(self):
@@ -376,6 +493,8 @@ class App:
             self.preview_token += 1  # drop any preview on its way
             self.thumb = None
             self.preview_path = None
+            self.preview_size = None
+            self._show_size()
             self.drop.config(image="", text=DROP_HINT)
             self.caption.pack_forget()
 
@@ -402,17 +521,18 @@ class App:
         if not self.confirm_out(jobs):
             return
         opts = dict(self.s)
+        opts["size_opt"] = self.size_option()
         self.panel.queued(len(jobs))  # before the jobs, so the worker's events find the counts
         for iid, path, root in jobs:
             self.batch.set_status(iid, "waiting", "Waiting")
-            out_dir = self.batch_mod.out_dir_for(path, root, opts["out_dir"] or None)
+            out_dir = self.batch_mod.out_dir_for(path, root, self.out_dir() or None)
             self.jobs.put(("convert", iid, path, opts, out_dir))
         self._update_convert()
 
     def confirm_out(self, jobs):
         """Ask before converting, naming where the 3D pictures will go; No picks another folder."""
         while True:
-            od = self.s["out_dir"]
+            od = self.out_dir()
             if od:
                 where = [od]
             else:  # folders: their 3D subfolder; single pictures: their own folder
@@ -423,10 +543,19 @@ class App:
                         where.append(os.path.normpath(d))
             shown = "\n".join(where[:6]) + ("\n… and %d more folders" % (len(where) - 6) if len(where) > 6 else "")
             n = len(jobs)
+            sz = self.size_option()
+            if not sz:
+                size_line = "Size: as each picture" + (" (on its 16:9 canvas)" if self.s["canvas"] else "")
+            elif self.s["canvas"]:
+                W, H = self.stereo.output_size(16, 9, False, sz)
+                size_line = "Size: %d × %d (16:9 canvas)" % (W, H)
+            else:
+                size_line = "Size: %d pixels %s, the %s following each picture" % (
+                    sz[1], "wide" if sz[0] == "w" else "high", "height" if sz[0] == "w" else "width")
             ans = messagebox.askyesnocancel(
-                APP, "Convert %d picture%s and save the 3D pictures to:\n\n%s\n\n"
+                APP, "Convert %d picture%s and save the 3D pictures to:\n\n%s\n\n%s\n\n"
                 "Yes: convert\nNo: choose another output folder\nCancel: don't convert"
-                % (n, "" if n == 1 else "s", shown), parent=self.root)
+                % (n, "" if n == 1 else "s", shown, size_line), parent=self.root)
             if ans is None:
                 return False
             if ans:
@@ -468,15 +597,23 @@ class App:
 
     def show_picture(self, path, im, size, canvas=False):
         from PIL import ImageTk
-        self.preview_path = path
+        self.preview_path, self.preview_size, self.preview_canvas = path, tuple(size), canvas
         self.thumb = ImageTk.PhotoImage(im)
         self.drop.config(image=self.thumb, text="")
+        self._show_size()  # the box that follows, and the caption
+
+    def _caption(self):
+        """Name, place in the list, and the size the preview picture will be converted at."""
+        path, size, canvas = self.preview_path, self.preview_size, self.preview_canvas
         paths = self.batch.paths()
         n = len(paths)
         which = " (%d of %d)" % (paths.index(path) + 1, n) if n > 1 and path in paths else ""
         cw, ch = self.stereo.canvas_size(*size)
+        W, H = self.stereo.output_size(size[0], size[1], canvas, self.size_option())
         if canvas and (cw, ch) != tuple(size):
-            line = "%d × %d  on a 16:9 canvas of %d × %d" % (size[0], size[1], cw, ch)
+            line = "%d × %d  on a 16:9 canvas of %d × %d" % (size[0], size[1], W, H)
+        elif (W, H) != tuple(size):
+            line = "%d × %d  scaled to %d × %d" % (size[0], size[1], W, H)
         else:
             line = "%d × %d   -   click to add more" % size
         self.caption.config(text="%s%s\n%s" % (os.path.basename(path), which, line))
@@ -501,7 +638,7 @@ class App:
                     out = self.stereo.convert(path, est, o["format"], o["ext"],
                                               strength=o["strength"], focus=1.0 - o["popout"] / 100.0,
                                               quality=o["quality"], out_dir=out_dir,
-                                              swap=o["swap"], cache=self.cache, canvas=o["canvas"],
+                                              swap=o["swap"], cache=self.cache, canvas=o["canvas"], size=o["size_opt"],
                                               stage=lambda s, mp: self.ui.put(("stage", s, mp, time.time())),
                                               picture=lambda rgb, p=path, c=o["canvas"]: self.ui.put(
                                                   ("picture", p, self.thumbnail(rgb, c), (rgb.shape[1], rgb.shape[0]), c)))
@@ -579,7 +716,7 @@ class App:
                 return rel
         if path and os.path.dirname(os.path.abspath(out)) == os.path.dirname(os.path.abspath(path)):
             return os.path.basename(out)
-        od = self.s["out_dir"]
+        od = self.out_dir()
         if od and not os.path.relpath(out, od).startswith(".."):
             return os.path.relpath(out, od)  # inside the chosen output folder
         return out
