@@ -2,6 +2,10 @@
 
 Turn ordinary 2D pictures into 3D pictures on Windows, using the CPU only: no graphics card needed.
 
+![The Image2D3D window: a portrait picture previewed on its 16:9 canvas, with the batch list and settings](docs/main-window.png)
+
+*A 1200 × 1800 portrait in the preview, shown on the 16:9 canvas it will be converted on.*
+
 ## Download
 
 **[Download the latest release](https://github.com/slowque-stack/Image2D3D/releases/latest)**:
@@ -13,14 +17,21 @@ install; keep the other files next to the exe.
 1. **Add pictures to the batch list:** drop pictures or whole folders on the window or on
    `Image2D3D.exe`, click the preview area, or use **Add pictures…** / **Add folder…**. With
    **Include subfolders** on, a folder brings in the pictures of all its subfolders too. Pictures
-   already in the list are skipped. Dropping on the **preview** instead asks whether to clear the
-   list first, to start over with just what you dropped (or add to it, or cancel). **Remove** (or Delete) takes out the selected rows; **Clear**
+   already in the list are skipped. **Remove** (or Delete) takes out the selected rows; **Clear**
    empties the list. Click a row to preview it.
+
+   Dropping on the **preview** instead starts over: it asks whether to clear the list first, then
+   add what you dropped. **No** adds to the list as usual; **Cancel** does nothing.
+
+   <img src="docs/drop-on-preview.png" width="480" alt="Clear the conversion list (4 pictures) and start over with what you dropped? Yes / No / Cancel">
+
 2. **Choose the settings.**
 3. **Convert:** press the Convert button (or Enter) to convert every picture in the list. It first
-   shows where the 3D pictures will be saved: confirm, choose another output folder, or cancel. Each
-   row shows Waiting, Converting…, Done (with the file it saved) or Failed (with the reason). A
-   picture that fails doesn't stop the rest.
+   shows where the 3D pictures will be saved: **Yes** converts, **No** lets you choose another output
+   folder, **Cancel** stops. Each row shows Waiting, Converting…, Done (with the file it saved) or
+   Failed (with the reason). A picture that fails doesn't stop the rest.
+
+   <img src="docs/convert-confirm.png" width="380" alt="Convert 4 pictures and save the 3D pictures to P:\Photos\3D? Yes / No / Cancel">
 
 ### Where the 3D pictures go
 
